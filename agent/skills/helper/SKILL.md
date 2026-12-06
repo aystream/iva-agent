@@ -42,4 +42,4 @@ Every performed action must name whom it affected, what happened and when.
 - `helper` с `action: "list"`: показывает текущую работу и готовые исходы. Для строки `Goal check g-…` загрузи скилл `goal` и меняй или закрывай сам goal.
 - `helper` с `action: "close"`, `id`: отменяет ожидающую задачу, останавливает идущую или снимает авто-отчёт. После остановки идущей задачи дождись подтверждения и прочитай последнее завершённое сообщение как частичный исход.
 - Уже выполненные действия остаются фактами: закрытие их не откатывает. Перезапуск даёт исход `interrupted` и не перезапускает задачу сам.
-- Для исходов `failed`, `interrupted`, `deadline` или `ceiling` назови, что успело сделаться, и спроси владельца, повторить ли. Потолки описаны в `docs/helpers.md`.
+- For failed, interrupted, deadline or ceiling outcomes, say what was completed and ask whether to repeat. Ceilings are in `docs/helpers.md`.

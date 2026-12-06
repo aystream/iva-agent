@@ -40,7 +40,7 @@ const integrity = 'sha512-' + createHash('sha512').update(readFileSync(archive))
 const pkg = json('package.json'), lock = json('package-lock.json');
 const entry = lock.packages['node_modules/eve'];
 const reference =
-  repo === 'smixs/iva-agent'
+  !repo || repo === 'smixs/iva-agent'
     ? {version, sourceTreeHash: sourceHash, packedTreeHash: packedHash}
     : {version, repo, sourceTreeHash: sourceHash, packedTreeHash: packedHash};
 if (publish === 'true') {
