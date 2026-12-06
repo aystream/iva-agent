@@ -26,6 +26,29 @@ interface Match {
 
 const MAX_MATCHES = 1000;
 
+/**
+ * Переводит ведущие PCRE-флаги вида `(?i)`, `(?im)` в строку флагов JS RegExp,
+ * не трогая ES2025-модификаторы области `(?i:...)`: модели с опытом ripgrep часто
+ * пишут `(?i)foo`, что иначе падает SyntaxError в `new RegExp`.
+ */
+export function normalizeGrepPattern(
+  pattern: string,
+  flags = "",
+): { readonly pattern: string; readonly flags: string } {
+  let normalizedPattern = pattern;
+  const flagSet = new Set(flags);
+  for (;;) {
+    const match = /^\(\?([ims]+)\)/u.exec(normalizedPattern);
+    if (!match) break;
+    for (const ch of match[1]) flagSet.add(ch);
+    normalizedPattern = normalizedPattern.slice(match[0].length);
+  }
+  return {
+    pattern: normalizedPattern,
+    flags: [...flagSet].join(""),
+  };
+}
+
 async function* filesAt(
   root: string,
   bound: WalkBound,
@@ -209,15 +232,20 @@ export default defineTool({
     const bound = walkBound(abortSignal);
     let worker: Worker | undefined;
     try {
+      const normalized = normalizeGrepPattern(pattern, flags ?? "");
       // Validation only: malformed model input returns text in this turn.
-      new RegExp(pattern, flags ?? "");
+      new RegExp(normalized.pattern, normalized.flags);
       if (abortSignal?.aborted) {
         bound.truncated = true;
         return result([], false, bound);
       }
       worker = new Worker(MATCH_SOURCE, {
         eval: true,
-        workerData: { pattern, flags: flags ?? "", matchTimeMs: MATCH_TIME_MS },
+        workerData: {
+          pattern: normalized.pattern,
+          flags: normalized.flags,
+          matchTimeMs: MATCH_TIME_MS,
+        },
       });
       worker.on("error", () => {});
       return await Promise.race([

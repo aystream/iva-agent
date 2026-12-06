@@ -513,3 +513,75 @@ test("тулы возвращают ok:false на пустом ASSISTANT_VAULT_D
     else process.env.ASSISTANT_VAULT_DIR = previous;
   }
 });
+
+test("grep переводит ведущий PCRE-флаг (?i)/(?im) в флаги JS RegExp", async () => {
+  const { normalizeGrepPattern } = await import("../agent/tools/grep.ts");
+  assert.deepEqual(normalizeGrepPattern("(?i)gigaam|whisper"), {
+    pattern: "gigaam|whisper",
+    flags: "i",
+  });
+  assert.deepEqual(normalizeGrepPattern("(?im)^задача", "i"), {
+    pattern: "^задача",
+    flags: "im",
+  });
+  assert.deepEqual(normalizeGrepPattern("(?i:scoped)bar"), {
+    pattern: "(?i:scoped)bar",
+    flags: "",
+  });
+
+  const found = await fromSymlinkedVault(async () =>
+    settled(
+      await grepTool.execute(
+        { pattern: "(?i)t57", path: "projects/x" },
+        testToolContext("grep"),
+      ),
+    ),
+  );
+  assert.equal(found.error, undefined);
+  assert.ok(found.count >= 1, `expected case-insensitive matches, got ${found.count}`);
+  const exact = await fromSymlinkedVault(async () =>
+    settled(
+      await grepTool.execute(
+        { pattern: "t57", path: "projects/x" },
+        testToolContext("grep"),
+      ),
+    ),
+  );
+  assert.ok(found.count > exact.count, "(?i) matched uppercase entries too");
+});
+
+test("read_file снимает префикс vault/ при вынесенном ASSISTANT_VAULT_DIR, не выходя за корень", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "iva-detached-vault-"));
+  const detachedVault = join(tempRoot, "my-memory");
+  const appDir = join(tempRoot, "app");
+  mkdirSync(join(detachedVault, "cards"), { recursive: true });
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(detachedVault, "cards/item.md"), "detached ok\n", "utf8");
+  writeFileSync(join(tempRoot, "secret.txt"), "outside\n", "utf8");
+  const prevCwd = process.cwd();
+  const prevVault = process.env.ASSISTANT_VAULT_DIR;
+  try {
+    process.chdir(appDir);
+    process.env.ASSISTANT_VAULT_DIR = detachedVault;
+    const ok = settled(
+      await readFileTool.execute(
+        { path: "vault/cards/item.md" },
+        testToolContext("read_file"),
+      ),
+    );
+    assert.equal(ok.content, "detached ok\n");
+    const escape = settled(
+      await readFileTool.execute(
+        { path: "vault/../secret.txt" },
+        testToolContext("read_file"),
+      ),
+    );
+    assert.equal(escape.ok, false);
+    assert.doesNotMatch(escape.content, /outside/u);
+  } finally {
+    process.chdir(prevCwd);
+    if (prevVault === undefined) delete process.env.ASSISTANT_VAULT_DIR;
+    else process.env.ASSISTANT_VAULT_DIR = prevVault;
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

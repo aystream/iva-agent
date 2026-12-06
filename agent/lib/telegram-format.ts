@@ -858,6 +858,62 @@ export function shortenButtonsData(md: string): string {
   );
 }
 
+/** Предел copy_text.text у Telegram Bot API: 1..256 символов. Иначе 400 BUTTON_COPY_TEXT_INVALID. */
+export const BUTTON_COPY_TEXT_MAX_CHARS = 256;
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&#(\d+);/g, (match, dec: string) => {
+      const code = Number(dec);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&#x([\da-f]+);/gi, (match, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+const COPY_TEXT_BUTTON_RE =
+  /<tg-button(?=[\s>])([^>]*?\btype="copy_text"[^>]*)>([\s\S]*?)<\/tg-button>/gi;
+
+/**
+ * Кнопка `copy_text` с пустым `text` или длиннее 256 знаков валит весь rich message
+ * (400 BUTTON_COPY_TEXT_INVALID) и сносит остальные кнопки сообщения. Усекать текст
+ * копирования нельзя (пользователь скопирует битую команду), поэтому убираем только
+ * невалидную кнопку и опустевший `<tg-button-row>`, оставляя остальные кнопки живыми.
+ */
+export function validateCopyTextButtons(md: string): string {
+  let dropped = false;
+  const cleaned = md.replace(
+    COPY_TEXT_BUTTON_RE,
+    (tag: string, attrs: string) => {
+      const match = /\stext="([^"]*)"/i.exec(attrs);
+      const decoded = decodeBasicHtmlEntities(match?.[1] ?? "");
+      if (decoded.length >= 1 && decoded.length <= BUTTON_COPY_TEXT_MAX_CHARS) {
+        return tag;
+      }
+      dropped = true;
+      console.error(
+        `[telegram] copy_text button dropped: ${decoded.length} chars (limit 1..${BUTTON_COPY_TEXT_MAX_CHARS})`,
+      );
+      return "";
+    },
+  );
+  if (!dropped) return md;
+  return cleaned
+    .replace(/<tg-button-row\b[^>]*>\s*<\/tg-button-row>\s*/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+}
+
 export function hasRichButtons(md: unknown): boolean {
   return /<tg-button[\s>]/i.test(String(md));
 }

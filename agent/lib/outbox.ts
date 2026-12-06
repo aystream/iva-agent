@@ -36,6 +36,7 @@ import {
   htmlToPlain,
   needsRichMessage,
   shortenButtonsData,
+  validateCopyTextButtons,
   withButtonTypes,
   toTelegramHtmlChunks,
 } from "./telegram-format.ts";
@@ -122,7 +123,7 @@ async function sendRichFirst(
   if (!transport.sendRich || !(alwaysRich || needsRichMessage(text)))
     return false;
   const rich = await transport.sendRich(
-    shortenButtonsData(withButtonTypes(text)),
+    validateCopyTextButtons(shortenButtonsData(withButtonTypes(text))),
   );
   if (rich.ok) {
     result.delivered = 1;

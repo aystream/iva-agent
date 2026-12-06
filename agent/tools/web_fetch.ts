@@ -35,6 +35,43 @@ interface FrameworkWebFetchResult {
   url: string;
 }
 
+/**
+ * Достаёт cause.code (DNS/TLS/таймаут undici) из цепочки Error.cause, чтобы
+ * `fetch failed` оставлял диагностируемую причину в логе и ответе модели.
+ */
+function formatFetchError(error: unknown): string {
+  const base = error instanceof Error ? error.message : String(error);
+  const codes: string[] = [];
+  const messages: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown =
+    typeof error === "object" && error !== null && "cause" in error
+      ? (error as { cause?: unknown }).cause
+      : undefined;
+  for (let depth = 0; depth < 4 && current != null && !seen.has(current); depth++) {
+    seen.add(current);
+    if (typeof current !== "object") break;
+    const record = current as {
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (typeof record.code === "string" && record.code.trim())
+      codes.push(record.code.trim());
+    if (typeof record.message === "string" && record.message.trim())
+      messages.push(record.message.trim());
+    current = record.cause;
+  }
+  const uniqueCodes = [...new Set(codes)].join("/");
+  const extraMessage = messages.find((m) => m !== base && !base.includes(m));
+  if (uniqueCodes && !base.includes(uniqueCodes)) {
+    return extraMessage
+      ? `${base} (${uniqueCodes}: ${extraMessage})`
+      : `${base} (${uniqueCodes})`;
+  }
+  return extraMessage ? `${base} (${extraMessage})` : base;
+}
+
 export default defineTool({
   description:
     "Fetch a URL and return its content (read-only). URL must be fully formed https://. " +
@@ -53,10 +90,12 @@ export default defineTool({
     try {
       raw = (await webFetch.execute(input, ctx)) as FrameworkWebFetchResult;
     } catch (e) {
-      const gatedError = gateWebError(
-        `web_fetch ${requested}`,
-        (e as Error).message,
-      );
+      const rawMessage = e instanceof Error ? e.message : String(e);
+      const detail = formatFetchError(e);
+      const gatedError = gateWebError(`web_fetch ${requested}`, detail);
+      if (detail !== rawMessage) {
+        console.error(`[web_fetch] ${requested}: ${gatedError.error}`);
+      }
       return { ...gatedError, error: `web_fetch: ${gatedError.error}` };
     }
 

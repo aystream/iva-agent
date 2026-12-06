@@ -12,12 +12,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
+  BUTTON_COPY_TEXT_MAX_CHARS,
   BUTTON_DATA_MAX_BYTES,
   escHtml,
   htmlToPlain,
   mdToTelegramHtml,
   shortenButtonData,
   shortenButtonsData,
+  validateCopyTextButtons,
 } from "./telegram-format.ts";
 
 const SEED = 20_260_818;
@@ -254,5 +256,46 @@ await test("сущность на границе 64 байт не рвётся: 
   assert.equal(
     shortenButtonData(`${"x".repeat(59)}&amp;хвост`),
     `${"x".repeat(59)}&amp;`,
+  );
+});
+
+await test("validateCopyTextButtons: убирает только copy_text вне 1..256 знаков, остальные кнопки целы", (t) => {
+  t.mock.method(console, "error", () => {});
+  const validText = "ssh user@host";
+  const exactMax = "a".repeat(BUTTON_COPY_TEXT_MAX_CHARS);
+  const tooLong = "b".repeat(BUTTON_COPY_TEXT_MAX_CHARS + 1);
+  const md = [
+    "Текст ответа.",
+    `<tg-button-row><tg-button type="copy_text" text="${validText}">Копировать</tg-button><tg-button type="copy_text" text="${tooLong}">Длинная</tg-button></tg-button-row>`,
+    `<tg-button-row><tg-button type="copy_text" text="">Пустая</tg-button></tg-button-row>`,
+    `<tg-button-row><tg-button type="copy_text" text="${exactMax}">Граница</tg-button><tg-button type="callback_data" data="Да">Да</tg-button></tg-button-row>`,
+  ].join("\n\n");
+
+  const out = validateCopyTextButtons(md);
+  assert.ok(out.includes(`text="${validText}"`), "валидная кнопка осталась");
+  assert.ok(out.includes(`text="${exactMax}"`), "ровно 256 знаков остаётся");
+  assert.ok(out.includes(`data="Да"`), "соседние кнопки целы");
+  assert.equal(out.includes(tooLong), false, "кнопка > 256 снята");
+  assert.equal(out.includes("Пустая"), false, "пустая кнопка снята");
+  assert.equal(
+    /<tg-button-row\b[^>]*>\s*<\/tg-button-row>/i.test(out),
+    false,
+    "опустевший ряд убран",
+  );
+});
+
+await test(`validateCopyTextButtons: любая оставшаяся copy_text кнопка в пределах 1..256 (seed ${SEED})`, (t) => {
+  t.mock.method(console, "error", () => {});
+  fc.assert(
+    fc.property(
+      fc.string({ unit: fc.constantFrom(..."ab12_ "), minLength: 0, maxLength: 320 }),
+      (text) => {
+        const md = `<tg-button-row><tg-button type="copy_text" text="${text}">Copy</tg-button></tg-button-row>`;
+        const out = validateCopyTextButtons(md);
+        const kept = out.includes("type=\"copy_text\"");
+        assert.equal(kept, text.length >= 1 && text.length <= BUTTON_COPY_TEXT_MAX_CHARS);
+      },
+    ),
+    { seed: SEED, numRuns: 300 },
   );
 });

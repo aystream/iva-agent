@@ -570,7 +570,7 @@
             "type": "string"
           },
           "status": {
-            "description": "fact, truth: новый статус Card только по слову владельца (проект закрыт → done, решение отменено → reverted); допустимые по типу — в schema.json vault",
+            "description": "fact, truth: новый статус Card только по слову владельца (contact: active|inactive|superseded; project: active|done|paused|cancelled|draft|superseded; decision: active|superseded|reverted; idea: active|explored|archived|draft|superseded; note: active|draft|archived|superseded); иные — в schema.json vault",
             "type": "string"
           },
           "target": {

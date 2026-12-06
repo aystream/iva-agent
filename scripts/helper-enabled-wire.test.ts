@@ -139,9 +139,14 @@ test("enabled tools keep retained schemas and descriptions except the approved h
   const revised = new Map(
     enabled.tools
       .filter((t) =>
-        ["bash", "remind", "memory_search", "tasks", "send_file"].includes(
-          t.name,
-        ),
+        [
+          "bash",
+          "remind",
+          "memory_search",
+          "tasks",
+          "send_file",
+          "write_card",
+        ].includes(t.name),
       )
       .map((t) => [t.name, t]),
   );
@@ -162,7 +167,7 @@ test("enabled tools keep retained schemas and descriptions except the approved h
     previous.tools
       .filter((t) => !removed.has(t.name))
       .map((t) =>
-        ["memory_search", "remind", "send_file"].includes(t.name)
+        ["memory_search", "remind", "send_file", "write_card"].includes(t.name)
           ? revised.get(t.name)!
           : revised.has(t.name)
             ? { ...t, description: revised.get(t.name)!.description }

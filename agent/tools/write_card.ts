@@ -106,7 +106,12 @@ const wireInput = z.object({
     .string()
     .optional()
     .describe(
-      "fact, truth: новый статус Card только по слову владельца (проект закрыт → done, решение отменено → reverted); допустимые по типу — в schema.json vault",
+      "fact, truth: новый статус Card только по слову владельца " +
+        "(contact: active|inactive|superseded; " +
+        "project: active|done|paused|cancelled|draft|superseded; " +
+        "decision: active|superseded|reverted; " +
+        "idea: active|explored|archived|draft|superseded; " +
+        "note: active|draft|archived|superseded); иные — в schema.json vault",
     ),
   target: z.string().optional().describe("merge: Card, которая остаётся"),
   duplicate: z.string().optional().describe("merge: дубль, который вливается"),

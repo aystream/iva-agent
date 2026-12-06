@@ -432,3 +432,26 @@ test("Trace: тот же тул без сессии в контексте жур
 
   assert.equal(traceEvents().length, before);
 });
+
+test("fetch failed сохраняет cause.code в error и в логе для диагностики", async () => {
+  const networkCause = Object.assign(new Error("connect timeout"), {
+    code: "UND_ERR_CONNECT_TIMEOUT",
+  });
+  const failure = new TypeError("fetch failed", { cause: networkCause });
+  const { value, logs } = await withCapturedErrors(async () =>
+    withFrameworkExecute(
+      (() => Promise.reject(failure)) as unknown as typeof webFetch.execute,
+      async () =>
+        (await webFetchTool.execute(
+          { url: "https://example.com/slow" },
+          context(),
+        )) as FetchResult,
+    ),
+  );
+
+  assert.match(value.error ?? "", /UND_ERR_CONNECT_TIMEOUT/u);
+  assert.match(value.error ?? "", /connect timeout/u);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /\[web_fetch\] https:\/\/example\.com\/slow:/u);
+  assert.match(logs[0], /UND_ERR_CONNECT_TIMEOUT/u);
+});
