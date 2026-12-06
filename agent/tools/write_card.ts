@@ -7,6 +7,7 @@ import {
   ALIASES_MAX,
   aliasList,
   cardStatuses,
+  DEFAULT_STATUSES,
   disappearedLines,
   extractH1,
   listCardFiles,
@@ -78,6 +79,10 @@ const mergeInput = z.object({
 
 // На провод уходит плоский object; строгую форму операции проверяет execute и отвечает
 // модели текстом, потому что объединения схем в корне провайдеры не принимают.
+const DEFAULT_STATUS_LIST = Object.entries(DEFAULT_STATUSES)
+  .map(([type, values]) => `${type}: ${values.join("|")}`)
+  .join("; ");
+
 const wireInput = z.object({
   operation: z
     .enum(["fact", "truth", "merge"])
@@ -106,12 +111,7 @@ const wireInput = z.object({
     .string()
     .optional()
     .describe(
-      "fact, truth: новый статус Card только по слову владельца " +
-        "(contact: active|inactive|superseded; " +
-        "project: active|done|paused|cancelled|draft|superseded; " +
-        "decision: active|superseded|reverted; " +
-        "idea: active|explored|archived|draft|superseded; " +
-        "note: active|draft|archived|superseded); иные — в schema.json vault",
+      `fact, truth: новый статус Card только по слову владельца (${DEFAULT_STATUS_LIST}); иные — в schema.json vault`,
     ),
   target: z.string().optional().describe("merge: Card, которая остаётся"),
   duplicate: z.string().optional().describe("merge: дубль, который вливается"),

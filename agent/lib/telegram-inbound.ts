@@ -73,6 +73,7 @@ export type TelegramInboundAuth = {
 export type TelegramInboundTurn = {
   auth: TelegramInboundAuth | null;
   context?: string[];
+  ephemeralContext?: string[];
 };
 
 export type TelegramInboundEffects = TelegramMediaEffects & {
@@ -812,11 +813,17 @@ export async function runTelegramInbound(
     if ((carrier.flagged || label !== null) && carrier.entries.length)
       return withPre({ auth: buildAuth(message), context: carrier.entries });
     const memoryHint =
-      label === null && !carrier.flagged && effects.recallMemory
+      message.chat.type === "private" &&
+      label === null &&
+      !carrier.flagged &&
+      effects.recallMemory
         ? await effects.recallMemory(singleReading?.text ?? "")
         : null;
     if (memoryHint)
-      return withPre({ auth: buildAuth(message), context: [memoryHint] });
+      return withPre({
+        auth: buildAuth(message),
+        ephemeralContext: [memoryHint],
+      });
     return withPre({ auth: buildAuth(message) });
   }
 

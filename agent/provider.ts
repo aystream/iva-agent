@@ -245,7 +245,8 @@ export const compatibleThinkingEffort: CompatibleReasoningEffort | undefined =
 /**
  * Низкое рассуждение для фоновых вызовов (свёртка истории и memory-night): чат держит
  * THINKING_EFFORT владельца (например max), а пересказ и ночная сборка не сжигают бюджет
- * рассуждения (на OpenCode Go каталог deepseek-v4.1-flash принимает low/high/max).
+ * рассуждения. На OpenAI-compatible моделях включается только когда THINKING_EFFORT задан
+ * (признак, что выбранная модель принимает уровни и не является toggle-only вроде mimo).
  */
 export const lowReasoningProviderOptions:
   | {
@@ -258,9 +259,10 @@ export const lowReasoningProviderOptions:
   | undefined =
   providerName === "codex" ||
   (providerName === "opencode" &&
-    providerConfig.opencodeProtocol === "responses")
+    providerConfig.opencodeProtocol === "responses" &&
+    thinkingEffort !== undefined)
     ? { openai: { reasoningEffort: "low", reasoningSummary: null } }
-    : selected.compatibleReasoning || customReasoning
+    : compatibleThinkingEffort !== undefined
       ? { openaiCompatible: { reasoningEffort: "low" } }
       : undefined;
 
@@ -298,19 +300,22 @@ export const compactionEffortMiddleware: LanguageModelMiddleware = {
 
 /**
  * При THINKING_EFFORT=max на OpenCode Go (chat/completions) eve не знает литерала "max"
- * и шлёт подставленный "xhigh". Возвращаем литерал "max" на проводе — только для
- * выбранной текстовой модели и только когда в теле действительно стоит "xhigh" от eve
- * (прямые вызовы без reasoning, хелперы, vision-фоллбэк, Go Responses и явный xhigh
- * остаются нетронутыми).
+ * и шлёт подставленный "xhigh". Для выбранной текстовой модели возвращаем литерал "max";
+ * для чужой модели (HELPER_MODEL ≠ OPENCODE_MODEL, vision-фоллбэк) снимаем заглушку "xhigh",
+ * чтобы не отправить неподдерживаемый уровень чужой модели. Вызовы без reasoning_effort
+ * и явный THINKING_EFFORT=xhigh остаются нетронутыми.
  */
 function withMaxEffort(body: unknown): string | undefined {
   if (!opencodeMaxEffort || typeof body !== "string") return undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (!isRecord(parsed)) return undefined;
-    if (parsed.model !== providerConfig.textModel) return undefined;
     if (parsed.reasoning_effort !== "xhigh") return undefined;
-    parsed.reasoning_effort = "max";
+    if (parsed.model === providerConfig.textModel) {
+      parsed.reasoning_effort = "max";
+      return JSON.stringify(parsed);
+    }
+    delete parsed.reasoning_effort;
     return JSON.stringify(parsed);
   } catch {
     return undefined;

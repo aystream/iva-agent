@@ -66,6 +66,10 @@ async def install_tool_contracts(
     accounts = []
     capped = []
     limit = resolve_max_output_chars(max_output_chars)
+    if output_dir is not None:
+        existing_dir = Path(output_dir)
+        if existing_dir.is_dir():
+            _prune_spill_files(existing_dir, time.time())
     primitive_types = {str: "string", int: "integer", bool: "boolean", dict: "object"}
     for tool in await mcp.list_tools():
         fn = functions.get(tool.name)
@@ -218,7 +222,11 @@ def cap_tool_output(
     )
     body_budget = max_chars - len(sample_footer)
     if body_budget <= 0:
-        return result[:max_chars]
+        return (
+            f"[TRUNCATED by telegram-userbot: shown 0/{total_chars} chars "
+            f"(0/{total_lines} lines), truncated=true.{file_hint} "
+            "Read the saved file with read_file (offset/limit) / grep.]"
+        )
     cut = result.rfind("\n", int(body_budget * 0.8), body_budget + 1)
     head = result[:cut] if cut > 0 else result[:body_budget]
     shown_chars = len(head)

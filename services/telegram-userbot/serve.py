@@ -168,28 +168,34 @@ def _configure_media_roots(runtime) -> None:
 
 
 # Curated tool subset for TELEGRAM_EXPOSED_TOOLS=core: daily read/search,
-# media download, and messaging without exposing ~95 rarely used admin tools.
+# contact lookup, forum topics, media download, and messaging/corrections
+# without exposing rarely used admin tools.
 CORE_EXPOSED_TOOLS = frozenset({
     "get_me",
     "list_accounts",
     "list_chats",
     "get_chats",
     "get_chat",
-    "get_dialogs_json",
+    "list_topics",
     "list_messages",
     "get_messages",
     "get_history",
     "get_message_context",
     "search_messages",
     "search_global",
+    "search_contacts",
+    "get_direct_chat_by_contact",
     "resolve_username",
     "get_media_info",
     "download_media",
     "send_message",
     "reply_to_message",
+    "edit_message",
+    "delete_message",
     "send_file",
     "send_voice",
     "forward_message",
+    "forward_messages",
     "mark_as_read",
 })
 

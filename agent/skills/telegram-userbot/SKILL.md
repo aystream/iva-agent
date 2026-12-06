@@ -73,15 +73,15 @@ description: "Личный Telegram владельца (userbot): читать �
 
 1. Выбери один минимальный инструмент по таблице:
 
-| Задача | Инструмент | Обязательные ограничения |
-| --- | --- | --- |
-| Найти чат по имени / списку | `list_chats` или `get_chats` | Передавай небольшой `limit` (`20–30`), `with_about: false` |
-| Узнать id по `@username` | `resolve_username` | Передавай `@name` без `https://t.me/` |
-| Прочитать последние сообщения чата | `list_messages` или `get_history` | Всегда задавай `limit` (`20–30`), не запрашивай сотни сообщений |
-| Поиск внутри одного чата | `search_messages` | Задай `chat_id`, `search_query` и `limit` (`20`) |
-| Поиск по всем чатам | `search_global` | Задай `query` и `limit` (`20`) |
-| Скачать медиа (> 20 МБ или голос) | `download_media` | Файл сохранится в `data/userbot-files/` (или `ASSISTANT_DATA_DIR/userbot-files/`) |
-| Отправить / переслать | `send_message`, `reply_to_message`, `send_file`, `send_voice`, `forward_message` | Только по явной просьбе владельца; сначала прочитай `safety.md` |
+| Задача                             | Инструмент                                                                       | Обязательные ограничения                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Найти чат по имени / списку        | `list_chats` или `get_chats`                                                     | Передавай небольшой `limit` (`20–30`), `with_about: false`                        |
+| Узнать id по `@username`           | `resolve_username`                                                               | Передавай `@name` без `https://t.me/`                                             |
+| Прочитать последние сообщения чата | `list_messages` или `get_history`                                                | Всегда задавай `limit` (`20–30`), не запрашивай сотни сообщений                   |
+| Поиск внутри одного чата           | `search_messages`                                                                | Задай `chat_id`, `search_query` и `limit` (`20`)                                  |
+| Поиск по всем чатам                | `search_global`                                                                  | Задай `query` и `limit` (`20`)                                                    |
+| Скачать медиа (> 20 МБ или голос)  | `download_media`                                                                 | Файл сохранится в `data/userbot-files/` (или `ASSISTANT_DATA_DIR/userbot-files/`) |
+| Отправить / переслать              | `send_message`, `reply_to_message`, `send_file`, `send_voice`, `forward_message` | Только по явной просьбе владельца; сначала прочитай `safety.md`                   |
 
 2. Проверь параметры перед вызовом:
    - Незаданные optional-поля **опускай** — не передавай `null`, `"null"` и `""`. Пример: `list_messages({"chat_id":"@channel","search_query":"объявление","limit":20})`.

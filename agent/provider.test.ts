@@ -1035,7 +1035,7 @@ await test("Go: на Responses при THINKING_EFFORT=max тело не прав
   assert.deepEqual(body, original);
 });
 
-await test("Go: вызов без reasoning_effort и чужая модель (хелпер, vision) остаются без правки", async () => {
+await test("Go: вызов без reasoning_effort остаётся без правки, а у чужой модели (хелпер, vision) заглушка xhigh снимается", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "max" },
     "effort=max-guards",
@@ -1050,13 +1050,28 @@ await test("Go: вызов без reasoning_effort и чужая модель (�
     messages: [],
     reasoning_effort: "xhigh",
   });
-  assert.equal(helper.reasoning_effort, "xhigh");
+  assert.equal(
+    "reasoning_effort" in helper,
+    false,
+    "чужая HELPER_MODEL не получает синтетический xhigh от textModel",
+  );
   const vision = await sentBodyOf(go, GO_CHAT_URL, {
     model: go.providerConfig.visionModel,
     messages: [],
     reasoning_effort: "xhigh",
   });
-  assert.equal(vision.reasoning_effort, "xhigh");
+  assert.equal(
+    "reasoning_effort" in vision,
+    false,
+    "vision-модель не получает синтетический xhigh от textModel",
+  );
+  // Явный low у чужой модели не трогается.
+  const helperLow = await sentBodyOf(go, GO_CHAT_URL, {
+    model: `${go.providerConfig.textModel}-helper`,
+    messages: [],
+    reasoning_effort: "low",
+  });
+  assert.equal(helperLow.reasoning_effort, "low");
 });
 
 await test("Go: при другом уровне тело запроса не меняется", async () => {
@@ -2565,6 +2580,21 @@ await test("opencode: при THINKING_EFFORT=max свёртка и lowReasoningP
   });
   assert.equal(bodies.length, 2);
   assert.equal(bodies[1].reasoning_effort, "low");
+});
+
+await test("OpenCode Go без THINKING_EFFORT (toggle-only / без уровней) не шлёт lowReasoningProviderOptions", async () => {
+  const prevEffort = process.env.THINKING_EFFORT;
+  delete process.env.THINKING_EFFORT;
+  try {
+    const go = await loadOpencodeProvider(
+      { OPENCODE_MODEL: "mimo-v2.6-flash" },
+      "effort=none-toggle-only",
+    );
+    assert.equal(go.compatibleThinkingEffort, undefined);
+    assert.equal(go.lowReasoningProviderOptions, undefined);
+  } finally {
+    if (prevEffort !== undefined) process.env.THINKING_EFFORT = prevEffort;
+  }
 });
 
 await test("custom без CUSTOM_REASONING не подмешивает lowReasoningProviderOptions", async () => {

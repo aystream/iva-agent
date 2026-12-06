@@ -2021,9 +2021,10 @@ await test("arrival snapshot survives completion during acceptance; Stop takes p
   }
 });
 
-await test("auto-memory recallMemory подмешивается в чистый личный текст и пропускается на пересылках", async () => {
+await test("auto-memory recallMemory идёт в ephemeralContext на чистой личке и пропускается на пересылках и в группах", async () => {
   const recalled: string[] = [];
   const { effects } = harness({
+    botUsername: "iva_bot",
     recallMemory: (text) => {
       recalled.push(text);
       return Promise.resolve(
@@ -2036,8 +2037,13 @@ await test("auto-memory recallMemory подмешивается в чистый 
     effects,
   );
   assert.deepEqual(recalled, ["Проверь настройки GigaAM"]);
+  assert.equal(
+    direct?.context,
+    undefined,
+    "подсказка не попадает в durable context",
+  );
   assert.ok(
-    direct?.context?.some((entry) =>
+    direct?.ephemeralContext?.some((entry) =>
       entry.includes("cards/projects/gigaam.md"),
     ),
   );
@@ -2060,8 +2066,21 @@ await test("auto-memory recallMemory подмешивается в чистый 
     1,
     "пересланный текст не запускает авто-память",
   );
-  assert.equal(
-    forwarded?.context?.some((entry) => entry.includes("Авто-подсказка")),
-    false,
+  assert.equal(forwarded?.ephemeralContext, undefined);
+
+  const group = await inbound.runTelegramInbound(
+    message({
+      message_id: 100,
+      chat: { id: -1001234, type: "supergroup", title: "Work" },
+      from: { id: 42, is_bot: false },
+      text: "@iva_bot проверь настройки GigaAM",
+    }),
+    effects,
   );
+  assert.equal(
+    recalled.length,
+    1,
+    "в групповом чате личный vault не подмешивается",
+  );
+  assert.equal(group?.ephemeralContext, undefined);
 });

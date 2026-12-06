@@ -776,14 +776,20 @@ export function toTelegramHtmlChunks(md: unknown, limit = 4096): string[] {
  * имела в виду: `data` → callback_data, `url` → url, `text` → copy_text. Ничего из них —
  * кнопка остаётся как есть.
  */
+const TG_BUTTON_ATTRS_SRC = `(?:"[^"]*"|'[^']*'|[^'">])*`;
+const TG_BUTTON_OPEN_RE = new RegExp(
+  `<tg-button(?=[\\s>])(${TG_BUTTON_ATTRS_SRC})>`,
+  "gi",
+);
+
 export function withButtonTypes(md: string): string {
-  return md.replace(/<tg-button(?=[\s>])([^>]*)>/gi, (tag, attrs: string) => {
-    if (/\stype\s*=/i.test(attrs)) return tag;
-    const type = /\sdata\s*=/i.test(attrs)
+  return md.replace(TG_BUTTON_OPEN_RE, (tag, attrs: string) => {
+    if (/(?:^|\s)type\s*=/i.test(attrs)) return tag;
+    const type = /(?:^|\s)data\s*=/i.test(attrs)
       ? "callback_data"
-      : /\surl\s*=/i.test(attrs)
+      : /(?:^|\s)url\s*=/i.test(attrs)
         ? "url"
-        : /\stext\s*=/i.test(attrs)
+        : /(?:^|\s)text\s*=/i.test(attrs)
           ? "copy_text"
           : null;
     return type === null ? tag : `<tg-button type="${type}"${attrs}>`;
@@ -881,33 +887,62 @@ function decodeBasicHtmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-const COPY_TEXT_BUTTON_RE =
-  /<tg-button(?=[\s>])([^>]*?\btype="copy_text"[^>]*)>([\s\S]*?)<\/tg-button>/gi;
+const TG_BUTTON_FULL_RE = new RegExp(
+  `<tg-button(?=[\\s>])(${TG_BUTTON_ATTRS_SRC})>([\\s\\S]*?)<\\/tg-button>`,
+  "gi",
+);
+const COPY_TEXT_TYPE_RE = /(?:^|\s)type\s*=\s*(?:"copy_text"|'copy_text')/i;
+const TEXT_ATTR_RE = /((?:^|\s)text\s*=\s*)(?:"([^"]*)"|'([^']*)')/i;
 
 /**
- * Кнопка `copy_text` с пустым `text` или длиннее 256 знаков валит весь rich message
+ * Кнопка `copy_text` с пустым `text` или длиннее 256 UTF-16 единиц (консервативнее
+ * лимита Bot API 1..256 символов для суррогатных пар) валит весь rich message
  * (400 BUTTON_COPY_TEXT_INVALID) и сносит остальные кнопки сообщения. Усекать текст
  * копирования нельзя (пользователь скопирует битую команду), поэтому убираем только
  * невалидную кнопку и опустевший `<tg-button-row>`, оставляя остальные кнопки живыми.
+ * Сырые `<` и `>` внутри значения `text` экранируем в `&lt;`/`&gt;`.
  */
 export function validateCopyTextButtons(md: string): string {
   let dropped = false;
+  let changed = false;
   const cleaned = md.replace(
-    COPY_TEXT_BUTTON_RE,
-    (tag: string, attrs: string) => {
-      const match = /\stext="([^"]*)"/i.exec(attrs);
-      const decoded = decodeBasicHtmlEntities(match?.[1] ?? "");
+    TG_BUTTON_FULL_RE,
+    (tag: string, attrs: string, label: string) => {
+      if (!COPY_TEXT_TYPE_RE.test(attrs)) return tag;
+      const match = TEXT_ATTR_RE.exec(attrs);
+      if (!match) {
+        dropped = true;
+        changed = true;
+        console.error(
+          "[telegram] copy_text button dropped: missing or malformed text attribute",
+        );
+        return "";
+      }
+      const rawValue = match[2] ?? match[3] ?? "";
+      const decoded = decodeBasicHtmlEntities(rawValue);
       if (decoded.length >= 1 && decoded.length <= BUTTON_COPY_TEXT_MAX_CHARS) {
-        return tag;
+        if (!/[<>]/.test(rawValue)) return tag;
+        changed = true;
+        const quote = match[2] !== undefined ? '"' : "'";
+        const escapedValue = rawValue
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        const fixedAttrs = attrs.replace(
+          TEXT_ATTR_RE,
+          `${match[1]}${quote}${escapedValue}${quote}`,
+        );
+        return `<tg-button${fixedAttrs}>${label}</tg-button>`;
       }
       dropped = true;
+      changed = true;
       console.error(
         `[telegram] copy_text button dropped: ${decoded.length} chars (limit 1..${BUTTON_COPY_TEXT_MAX_CHARS})`,
       );
       return "";
     },
   );
-  if (!dropped) return md;
+  if (!changed) return md;
+  if (!dropped) return cleaned;
   return cleaned
     .replace(/<tg-button-row\b[^>]*>\s*<\/tg-button-row>\s*/gi, "")
     .replace(/\n{3,}/g, "\n\n")

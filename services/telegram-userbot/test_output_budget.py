@@ -121,10 +121,33 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("@example_news", out)
             self.assertIn("TRUNCATED by telegram-userbot:", out)
 
+    def test_tiny_max_chars_still_emits_truncation_marker_and_file_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = "line\n" * 200
+            capped = cap_tool_output("list_messages", big, max_chars=80, output_dir=tmp)
+            self.assertIn("TRUNCATED by telegram-userbot:", capped)
+            self.assertIn("truncated=true", capped)
+            self.assertIn("Full output saved to:", capped)
+            self.assertEqual(len(list(Path(tmp).glob("list_messages-*.txt"))), 1)
+
+    async def test_install_tool_contracts_prunes_stale_spills_on_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "list_messages-20200101T000000Z-deadbeef.txt"
+            stale.write_text("old transcript", encoding="utf-8")
+            os.utime(stale, (1_000_000_000, 1_000_000_000))
+            mcp = _FakeMcp([])
+            await install_tool_contracts(mcp, {}, lambda _: None, output_dir=tmp)
+            self.assertFalse(stale.exists(), "stale spill file must be pruned at startup")
+
     def test_prune_to_core_tools_keeps_only_curated_subset(self):
         fake_names = [
             "list_messages",
             "list_chats",
+            "list_topics",
+            "search_contacts",
+            "forward_messages",
+            "edit_message",
+            "delete_message",
             "send_voice",
             "create_channel",
             "promote_admin",
@@ -137,8 +160,21 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
             {"create_channel", "promote_admin", "delete_account_stickers"},
         )
         remaining = set(mcp._tools.keys())
-        self.assertEqual(remaining, {"list_messages", "list_chats", "send_voice"})
+        self.assertEqual(
+            remaining,
+            {
+                "list_messages",
+                "list_chats",
+                "list_topics",
+                "search_contacts",
+                "forward_messages",
+                "edit_message",
+                "delete_message",
+                "send_voice",
+            },
+        )
         self.assertTrue(remaining.issubset(CORE_EXPOSED_TOOLS))
+        self.assertNotIn("get_dialogs_json", CORE_EXPOSED_TOOLS)
 
 
 if __name__ == "__main__":

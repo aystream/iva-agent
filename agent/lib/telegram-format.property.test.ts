@@ -20,6 +20,7 @@ import {
   shortenButtonData,
   shortenButtonsData,
   validateCopyTextButtons,
+  withButtonTypes,
 } from "./telegram-format.ts";
 
 const SEED = 20_260_818;
@@ -284,22 +285,50 @@ await test("validateCopyTextButtons: убирает только copy_text вн�
   );
 });
 
+await test("validateCopyTextButtons: сохраняет команды с > и < (экранируя) и логирует отсутствующий text", (t) => {
+  const errors: string[] = [];
+  t.mock.method(console, "error", (msg: unknown) => {
+    errors.push(String(msg));
+  });
+  const cmd = "npm test 2>&1 | tail -n 20";
+  const withType = withButtonTypes(
+    `<tg-button-row><tg-button text="${cmd}">Команда</tg-button></tg-button-row>`,
+  );
+  assert.ok(withType.includes('type="copy_text"'));
+  const out = validateCopyTextButtons(withType);
+  assert.ok(out.includes('type="copy_text"'), "кнопка с > сохранена");
+  assert.ok(
+    out.includes('text="npm test 2&gt;&1 | tail -n 20"'),
+    "сырой > экранирован в &gt;",
+  );
+  assert.equal(errors.length, 0);
+
+  const malformed = validateCopyTextButtons(
+    `<tg-button-row><tg-button type="copy_text">Без атрибута</tg-button></tg-button-row>`,
+  );
+  assert.equal(malformed, "");
+  assert.ok(
+    errors.some((line) => line.includes("missing or malformed text attribute")),
+  );
+});
+
 await test(`validateCopyTextButtons: любая оставшаяся copy_text кнопка в пределах 1..256 (seed ${SEED})`, (t) => {
   t.mock.method(console, "error", () => {});
   fc.assert(
     fc.property(
-      fc.string({
-        unit: fc.constantFrom(..."ab12_ "),
-        minLength: 0,
-        maxLength: 320,
-      }),
-      (text) => {
-        const md = `<tg-button-row><tg-button type="copy_text" text="${text}">Copy</tg-button></tg-button-row>`;
+      fc.array(
+        fc.constantFrom("a", "b", "1", " ", ">", "<", "&amp;", "&gt;", "😀"),
+        { minLength: 0, maxLength: 280 },
+      ),
+      (parts) => {
+        const raw = parts.join("");
+        const decoded = raw.replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+        const md = `<tg-button-row><tg-button type="copy_text" text="${raw}">Copy</tg-button></tg-button-row>`;
         const out = validateCopyTextButtons(md);
         const kept = out.includes('type="copy_text"');
         assert.equal(
           kept,
-          text.length >= 1 && text.length <= BUTTON_COPY_TEXT_MAX_CHARS,
+          decoded.length >= 1 && decoded.length <= BUTTON_COPY_TEXT_MAX_CHARS,
         );
       },
     ),

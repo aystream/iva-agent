@@ -1,14 +1,17 @@
-// Авто-подмешивание топ-3 карточек локального BM25-поиска во входящий чат владельца.
-// Едет в ephemeral user-контексте хода (не в system), поэтому не ломает кэш префикса и
-// не раздувает историю будущих ходов, а модели не приходится самой вспоминать про
-// memory_search перед уходом в bash. Выключается AUTO_MEMORY_INJECT=0.
+// Авто-подмешивание топ-3 карточек локального BM25-поиска в личный входящий чат владельца.
+// Передаётся через `ephemeralContext` (eve clientContext → ephemeralContextMessages):
+// не попадает в system (кэш префикса стабилен) и не сохраняется в durable session.history.
+// Выключается AUTO_MEMORY_INJECT=0.
 import { searchMemoryLocal } from "../tools/memory_search.ts";
 import { resolveLang } from "./i18n.ts";
-import { sanitizeInbound } from "./security-gate.ts";
+import { hasInboundAttackSignal, sanitizeInbound } from "./security-gate.ts";
 
 export const AUTO_MEMORY_MAX_HITS = 3;
-const AUTO_MEMORY_MIN_SCORE = 0.005;
+export const AUTO_MEMORY_MIN_COVERAGE = 0.5;
+export const AUTO_MEMORY_TIMEOUT_MS = 500;
 const AUTO_MEMORY_MAX_SNIPPET = 160;
+const AUTO_MEMORY_MAX_META = 32;
+const AUTO_MEMORY_MAX_FILE = 200;
 const AUTO_MEMORY_MAX_QUERY_TOKENS = 24;
 
 const DISABLED_VALUES = new Set(["0", "false", "off", "no", "never"]);
@@ -108,6 +111,13 @@ export interface AutoMemoryHit {
   readonly status: string;
   readonly confidence: string;
   readonly snippet: string;
+  readonly coverage?: number;
+  readonly matchedTokens?: number;
+  readonly queryTokens?: number;
+  readonly titleMatch?: boolean;
+  readonly minTitleMatchDf?: number;
+  readonly minMatchedDf?: number;
+  readonly totalDocs?: number;
 }
 
 export function isAutoMemoryEnabled(
@@ -144,25 +154,61 @@ export function extractAutoMemoryQuery(text: string): string | null {
   return hasSubstantive && kept.length > 0 ? kept.join(" ") : null;
 }
 
+function isRelevantHit(hit: AutoMemoryHit): boolean {
+  if (hit.file.trim().length === 0) return false;
+  const cov = hit.coverage ?? 0;
+  const queryTokens = hit.queryTokens ?? 1;
+  const matchedTokens = hit.matchedTokens ?? 0;
+  const titleMatch = hit.titleMatch === true;
+  const totalDocs = hit.totalDocs ?? 0;
+  const rareLimit = Math.max(2, Math.floor(totalDocs * 0.05));
+  const minTitleDf = hit.minTitleMatchDf ?? hit.minMatchedDf ?? totalDocs;
+  const rareTitleMatch = titleMatch && totalDocs > 0 && minTitleDf <= rareLimit;
+
+  // Точное совпадение редкого термина (≥4 знаков) с заголовком/именем/алиасом карточки
+  // надёжно даже в длинной разговорной фразе с несовпадающими контекстными словами.
+  if (rareTitleMatch && cov >= 0.25) return true;
+
+  if (cov < AUTO_MEMORY_MIN_COVERAGE) return false;
+  if (queryTokens >= 2) return matchedTokens >= 2;
+
+  const minMatchedDf = hit.minMatchedDf ?? totalDocs;
+  return totalDocs > 0 && minMatchedDf <= rareLimit;
+}
+
+function sanitizeInlineField(value: string, maxLen: number): string {
+  return sanitizeInbound(value, maxLen, { surface: "web" })
+    .text.replace(/[\r\n[\]]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 export function formatAutoMemoryBlock(
   hits: readonly AutoMemoryHit[],
 ): string | null {
-  const selected = hits
-    .filter((hit) => hit.score >= AUTO_MEMORY_MIN_SCORE && hit.file.length > 0)
-    .slice(0, AUTO_MEMORY_MAX_HITS);
+  const selected = hits.filter(isRelevantHit).slice(0, AUTO_MEMORY_MAX_HITS);
   if (selected.length === 0) return null;
 
   const lines = selected.map((hit) => {
-    const safeSnippet = sanitizeInbound(hit.snippet, AUTO_MEMORY_MAX_SNIPPET, {
-      surface: "web",
-    })
-      .text.replace(/\s+/gu, " ")
-      .trim();
-    const meta = [hit.status, hit.confidence].filter(Boolean).join(", ");
+    const safeFile = sanitizeInlineField(hit.file, AUTO_MEMORY_MAX_FILE);
+    const meta = [hit.status, hit.confidence]
+      .map((field) => sanitizeInlineField(field, AUTO_MEMORY_MAX_META))
+      .filter(Boolean)
+      .join(", ");
     const tag = meta ? ` (${meta})` : "";
+
+    const verdict = sanitizeInbound(hit.snippet, AUTO_MEMORY_MAX_SNIPPET, {
+      surface: "web",
+    });
+    // При сигнале атаки в снипете карточки — не вносим её текст в контекст,
+    // оставляем только безопасный путь для осознанного чтения.
+    if (hasInboundAttackSignal(verdict)) {
+      return `- ${safeFile}${tag}`;
+    }
+    const safeSnippet = verdict.text.replace(/\s+/gu, " ").trim();
     return safeSnippet
-      ? `- ${hit.file}${tag}: ${safeSnippet}`
-      : `- ${hit.file}${tag}`;
+      ? `- ${safeFile}${tag}: ${safeSnippet}`
+      : `- ${safeFile}${tag}`;
   });
 
   const header =
@@ -176,6 +222,7 @@ export async function autoMemoryContext(
   text: string,
   options?: {
     readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly timeoutMs?: number;
     readonly search?: (
       query: string,
       limit: number,
@@ -185,11 +232,25 @@ export async function autoMemoryContext(
   if (!isAutoMemoryEnabled(options?.env)) return null;
   const query = extractAutoMemoryQuery(text);
   if (query === null) return null;
+  const timeoutMs = options?.timeoutMs ?? AUTO_MEMORY_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const search = options?.search ?? searchMemoryLocal;
-    const answer = await search(query, AUTO_MEMORY_MAX_HITS);
+    const searchPromise = search(query, AUTO_MEMORY_MAX_HITS);
+    const answer =
+      timeoutMs > 0
+        ? await Promise.race([
+            searchPromise,
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), timeoutMs);
+            }),
+          ])
+        : await searchPromise;
+    if (answer === null) return null;
     return formatAutoMemoryBlock(answer.hits);
   } catch {
     return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
