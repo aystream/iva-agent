@@ -290,6 +290,65 @@ void test("обрезка длинного вывода инструмента �
   assert.equal(prompt.prompt.isWellFormed(), true, "транскрипт well-formed");
 });
 
+void test("повторная эвристическая обрезка tool-result идемпотентна за 4 прохода подряд", async () => {
+  const multiline = Array.from(
+    { length: 200 },
+    (_, i) => `line ${i}: "quoted\\path" payload`,
+  ).join("\n");
+  let current: ModelMessage[] = [
+    { role: "user", content: "Посмотри логи" },
+    {
+      role: "assistant",
+      content: [
+        { type: "tool-call", toolCallId: "c1", toolName: "bash", input: {} },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "c1",
+          toolName: "bash",
+          output: { type: "text", value: multiline },
+        },
+      ],
+    },
+    { role: "assistant", content: "готово" },
+    { role: "user", content: "итог?" },
+  ];
+
+  const model = summarizer("Unused summary.");
+  const cfg = {
+    threshold: 100_000,
+    recentWindowTokens: 50,
+    summaryMaxOutputTokens: 1_000,
+  };
+  let firstValue = "";
+  for (let pass = 1; pass <= 4; pass++) {
+    const next = await compactMessages(current, model, cfg);
+    assert.ok(next !== null, `проход ${pass} вернул сообщения`);
+    assert.equal(model.doGenerateCalls.length, 0, "LLM не вызывался");
+    const toolMessage = next.find((m) => m.role === "tool");
+    assert.ok(toolMessage && Array.isArray(toolMessage.content));
+    const part = toolMessage.content[0] as { output?: { value?: string } };
+    const value = part.output?.value ?? "";
+    assert.equal(
+      value.split("[Truncated by eve:").length - 1,
+      1,
+      `проход ${pass}: ровно одна пометка обрезки`,
+    );
+    if (pass === 1) firstValue = value;
+    else
+      assert.equal(
+        value,
+        firstValue,
+        `проход ${pass} байт-в-байт совпадает с первым`,
+      );
+    current = next;
+  }
+});
+
 const CLIP_SEED = 20261206;
 
 void test(`clipHeadTail: длина <= limit и валидный UTF-16 на любых строках (fast-check seed ${CLIP_SEED})`, () => {

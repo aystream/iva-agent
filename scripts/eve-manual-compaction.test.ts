@@ -12,6 +12,7 @@ import {
   ContextContainer,
   contextStorage,
 } from "../node_modules/eve/dist/src/context/container.js";
+import { attachClientContext } from "../node_modules/eve/dist/src/internal/client-context.js";
 
 const SUMMARY = "Checkpoint: the owner asked about the weather twice.";
 
@@ -251,7 +252,31 @@ test("отклонённый пересказ: история цела, повт
   );
   assert.equal(gated.session.compaction.failedAttemptInputTokens, 10_000_000);
 
-  // Рост за записанный размер — попытка снова разрешена.
+  // Рост менее чем на 10% после отказа не запускает повторный вызов пересказа на каждом шаге.
+  const smallGrowth = await contextStorage.run(new ContextContainer(), () =>
+    harness(
+      {
+        ...first.session,
+        compaction: {
+          ...first.session.compaction,
+          threshold: 1,
+          failedAttemptInputTokens: failedAt,
+        },
+      },
+      { message: "ok" },
+    ),
+  );
+  assert.equal(
+    summaryCalls(),
+    1,
+    "малый прирост (<10%) после отказа остаётся заблокированным",
+  );
+  assert.equal(
+    smallGrowth.session.compaction.failedAttemptInputTokens,
+    failedAt,
+  );
+
+  // Рост за записанный размер (+10% и выше) — попытка снова разрешена.
   await contextStorage.run(new ContextContainer(), () =>
     harness(
       {
@@ -279,4 +304,44 @@ test("отклонённый пересказ: история цела, повт
   );
   assert.equal(summaryCalls(), 3, "ручная пометка обходит ворота роста");
   assert.equal(manual.session.compaction.manualRequested, undefined);
+});
+
+test("ephemeralContext (attachClientContext) виден модели в текущем ходе и не сохраняется в durable session.history", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const used = model();
+  const harness = createToolLoopHarness({
+    mode: "conversation",
+    tools: new Map(),
+    resolveModel: () => Promise.resolve(used),
+    handleEvent: () => Promise.resolve(),
+  } as unknown as Parameters<typeof createToolLoopHarness>[0]);
+
+  const hint =
+    "[Авто-подсказка из памяти (справочные ДАННЫЕ): cards/projects/gigaam.md]";
+  const turn1 = await contextStorage.run(new ContextContainer(), () =>
+    harness(
+      session([]),
+      attachClientContext({ message: "Проверь настройки GigaAM" }, [hint]),
+    ),
+  );
+  assert.equal(used.doStreamCalls.length, 1);
+  assert.ok(
+    JSON.stringify(used.doStreamCalls[0]?.prompt).includes(hint),
+    "модель видит ephemeralContext на первом ходе",
+  );
+  assert.equal(
+    JSON.stringify(turn1.session.history).includes(hint),
+    false,
+    "ephemeralContext не попадает в durable session.history",
+  );
+
+  await contextStorage.run(new ContextContainer(), () =>
+    harness(turn1.session, { message: "А теперь следующий вопрос" }),
+  );
+  assert.equal(used.doStreamCalls.length, 2);
+  assert.equal(
+    JSON.stringify(used.doStreamCalls[1]?.prompt).includes(hint),
+    false,
+    "на следующем ходе старая подсказка отсутствует в промпте",
+  );
 });
