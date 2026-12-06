@@ -1,6 +1,6 @@
 {
-  "version": "0.51.1-iva.13-ds.2",
+  "version": "0.51.1-iva.13-ds.3",
   "repo": "aystream/iva-agent",
-  "sourceTreeHash": "13eea2872a7682ac084b1c092414ff35d69eae2820413cdea680b857cb19527c",
-  "packedTreeHash": "0623129339a455480d1f82d6cc1d25c178e04bc8a1af9bebb2782d4d3a5ccb7b"
+  "sourceTreeHash": "907e75010ad36da07976926bd6e5289707ebf6a16fbaa69939696cf5ad91b54c",
+  "packedTreeHash": "bb9db975a10d91c29a49989c0f4d432172a3b22a059bec127c8ec2ee9151e6ce"
 }

@@ -306,9 +306,34 @@ test("отклонённый пересказ: история цела, повт
   assert.equal(manual.session.compaction.manualRequested, undefined);
 });
 
-test("ephemeralContext (attachClientContext) виден модели в текущем ходе и не сохраняется в durable session.history", async (t) => {
+test("ephemeralContext (attachClientContext) виден модели в текущем ходе, не сохраняется в durable session.history и сохраняет калибровку токенов", async (t) => {
   t.mock.method(console, "error", () => {});
-  const used = model();
+  const used = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(c) {
+          c.enqueue({ type: "stream-start", warnings: [] });
+          c.enqueue({ type: "text-start", id: "t" });
+          c.enqueue({ type: "text-delta", id: "t", delta: "answer" });
+          c.enqueue({ type: "text-end", id: "t" });
+          c.enqueue({
+            type: "finish",
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: {
+                total: 42_000,
+                noCache: 42_000,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 5, text: 5, reasoning: 0 },
+            },
+          });
+          c.close();
+        },
+      }),
+    }),
+  });
   const harness = createToolLoopHarness({
     mode: "conversation",
     tools: new Map(),
@@ -333,6 +358,18 @@ test("ephemeralContext (attachClientContext) виден модели в теку
     JSON.stringify(turn1.session.history).includes(hint),
     false,
     "ephemeralContext не попадает в durable session.history",
+  );
+  assert.equal(
+    turn1.session.compaction.lastKnownPromptMessageCount,
+    1,
+    "калибровка числа durable-сообщений сохраняется при ephemeralContext",
+  );
+  const calibrated = turn1.session.compaction.lastKnownInputTokens;
+  assert.ok(
+    typeof calibrated === "number" &&
+      calibrated > 41_500 &&
+      calibrated < 42_000,
+    `lastKnownInputTokens откалиброван с вычетом эфемерного блока: ${String(calibrated)}`,
   );
 
   await contextStorage.run(new ContextContainer(), () =>
