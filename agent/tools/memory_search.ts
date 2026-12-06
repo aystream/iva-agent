@@ -31,7 +31,6 @@ interface Doc {
   // agent/tools/read_file.ts); менять формат в одиночку нельзя — иначе ENOENT у модели.
   path: string;
   title: string;
-  identity: string; // нормализованные title + name + aliases для точного сигнала совпадения
   meta: string; // ключевые скалярные поля фронтматтера (name/company/role/description/aliases…)
   body: string; // тело без раздела «## History»
   history: string; // раздел «## History»: ищется только с history
@@ -40,6 +39,10 @@ interface Doc {
   confidence: string;
   source: string;
 }
+
+// Нормализованные title + name + aliases храним отдельно от Doc, чтобы не менять
+// сериализуемую форму loadDocs (memory-search-index.test.ts).
+const docIdentity = new WeakMap<Doc, string>();
 
 // Разобранная карточка вместе со СНИМКОМ файла, по которому её узнают в следующий раз.
 interface CachedDoc {
@@ -136,9 +139,6 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     const doc: Doc = {
       path: rel,
       title,
-      identity: normalizeText(
-        [title, fm.name || "", fm.aliases || ""].join(" "),
-      ),
       meta,
       body: parts.body.slice(0, 8000),
       history: parts.history.slice(0, 8000),
@@ -147,6 +147,10 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       confidence: (fm.confidence || "").toUpperCase(),
       source: fm.source || "",
     };
+    docIdentity.set(
+      doc,
+      normalizeText([title, fm.name || "", fm.aliases || ""].join(" ")),
+    );
     docCache.set(file, { mtimeNs: stats.mtimeNs, size: stats.size, doc });
     docs.push(doc);
   }
@@ -671,7 +675,8 @@ export interface LocalMemoryAnswer {
 // покрыл редкие, различающие термины. Работает на любом языке без списков — вес даёт корпус.
 function hitMatchStats(doc: Doc, weights: TermWeights) {
   const hay = weights.hayByPath.get(doc.path) || "";
-  const identityWords = doc.identity.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const identity = docIdentity.get(doc) ?? normalizeText(doc.title);
+  const identityWords = identity.match(/[\p{L}\p{N}]+/gu) ?? [];
   let weightSum = 0;
   let matchedTokens = 0;
   let titleMatch = false;

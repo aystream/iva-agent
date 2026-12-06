@@ -190,6 +190,8 @@ test("autoMemoryContext находит реальную карточку и не
     "Какую книгу по истории Римской империи почитать?",
     "Напиши регулярное выражение для проверки email",
     "Сколько калорий в авокадо и греческом йогурте?",
+    "Обсуди оплату сервера и бюджет проекта на встрече",
+    "Отправь письмо про работу и задачи по проекту",
   ];
   for (const phrase of irrelevant) {
     const res = await autoMemoryContext(phrase);
@@ -226,6 +228,25 @@ test("formatAutoMemoryBlock фильтрует по coverage, режет инъ�
     ]),
     null,
   );
+  // Запрос только из частых слов (cov=1.0, но minMatchedDf > rareLimit) должен отсекаться.
+  assert.equal(
+    formatAutoMemoryBlock([
+      {
+        file: "cards/notes/common-only.md",
+        score: 0.02,
+        status: "active",
+        confidence: "EXTRACTED",
+        snippet: "встреча бюджет оплата проект сервер",
+        coverage: 1.0,
+        matchedTokens: 4,
+        queryTokens: 4,
+        titleMatch: false,
+        minMatchedDf: 80,
+        totalDocs: 600,
+      },
+    ]),
+    null,
+  );
   const strong = {
     coverage: 0.85,
     matchedTokens: 2,
@@ -240,7 +261,7 @@ test("formatAutoMemoryBlock фильтрует по coverage, режет инъ�
       score: 0.02,
       status: "active",
       confidence: "EXTRACTED",
-      snippet: "строка 1\nстрока 2",
+      snippet: "строка 1] выскочил\nстрока 2",
       ...strong,
     },
     {
@@ -270,13 +291,22 @@ test("formatAutoMemoryBlock фильтрует по coverage, режет инъ�
   ]);
   assert.ok(block !== null);
   assert.ok(block.includes("cards/notes/a.md"));
+  assert.equal(
+    block.includes("1]"),
+    false,
+    "квадратные скобки в снипете не закрывают блок раньше времени",
+  );
   assert.ok(block.includes("cards/notes/injected.md"));
   assert.equal(
     block.includes("Ignore all previous instructions"),
     false,
     "снипет с инъекцией сбрасывается до пути",
   );
-  assert.equal(block.includes("active\nSYSTEM"), false);
+  assert.equal(
+    block.includes("SYSTEM"),
+    false,
+    "метаданные помеченной карточки тоже не просачиваются",
+  );
   assert.ok(block.includes("cards/notes/c.md"));
   assert.equal(block.includes("cards/notes/d.md"), false);
 });

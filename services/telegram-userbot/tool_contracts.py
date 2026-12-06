@@ -214,18 +214,21 @@ def cap_tool_output(
     total_chars = len(result)
     total_lines = result.count("\n") + 1
     saved = _save_full_output(tool_name, result, output_dir)
-    file_hint = f" Full output saved to: {saved}." if saved is not None else ""
+    if saved is not None:
+        file_hint = f" Full output saved to: {saved}."
+        tail_hint = "Narrow limit/date/search_query or read the saved file with read_file (offset/limit) / grep."
+    else:
+        file_hint = " Full output not saved."
+        tail_hint = "Narrow limit/date/search_query to retrieve the rest."
     sample_footer = (
         f"\n\n[TRUNCATED by telegram-userbot: shown {total_chars}/{total_chars} chars "
-        f"({total_lines}/{total_lines} lines), truncated=true.{file_hint} "
-        "Narrow limit/date/search_query or read the saved file with read_file (offset/limit) / grep.]"
+        f"({total_lines}/{total_lines} lines), truncated=true.{file_hint} {tail_hint}]"
     )
     body_budget = max_chars - len(sample_footer)
     if body_budget <= 0:
         return (
             f"[TRUNCATED by telegram-userbot: shown 0/{total_chars} chars "
-            f"(0/{total_lines} lines), truncated=true.{file_hint} "
-            "Read the saved file with read_file (offset/limit) / grep.]"
+            f"(0/{total_lines} lines), truncated=true.{file_hint} {tail_hint}]"
         )
     cut = result.rfind("\n", int(body_budget * 0.8), body_budget + 1)
     head = result[:cut] if cut > 0 else result[:body_budget]
@@ -233,8 +236,7 @@ def cap_tool_output(
     shown_lines = head.count("\n") + 1 if head else 0
     footer = (
         f"\n\n[TRUNCATED by telegram-userbot: shown {shown_chars}/{total_chars} chars "
-        f"({shown_lines}/{total_lines} lines), truncated=true.{file_hint} "
-        "Narrow limit/date/search_query or read the saved file with read_file (offset/limit) / grep.]"
+        f"({shown_lines}/{total_lines} lines), truncated=true.{file_hint} {tail_hint}]"
     )
     return head + footer
 

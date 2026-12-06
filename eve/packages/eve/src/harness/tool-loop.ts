@@ -17,6 +17,7 @@ import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { SessionAuthContext } from "#channel/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { readClientContext } from "#internal/client-context.js";
+import { estimateTokens } from "#harness/token-estimate.js";
 import { resolveProviderHeaders } from "#internal/gateway.js";
 import {
   createErrorId,
@@ -1946,7 +1947,12 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
       durableModelPromptMessageCount:
         ephemeralContextMessages.length === 0
           ? projectedMessages.length
-          : undefined,
+          : normalizeModelMessages(projectHistory(messages, session.state))
+              .length,
+      ephemeralInputTokenAdjustment:
+        ephemeralContextMessages.length === 0
+          ? 0
+          : estimateTokens(ephemeralContextMessages),
       promptMessages: messages,
       result,
       runStep,
@@ -2513,6 +2519,7 @@ async function handleStepResult(input: {
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly emissionState: ReturnType<typeof getHarnessEmissionState>;
   readonly durableModelPromptMessageCount?: number;
+  readonly ephemeralInputTokenAdjustment?: number;
   readonly promptMessages: readonly ModelMessage[];
   readonly result: HarnessStepResult;
   readonly runStep: StepFn;
@@ -2577,6 +2584,7 @@ async function handleStepResult(input: {
       session.compaction,
       input.durableModelPromptMessageCount,
       result,
+      input.ephemeralInputTokenAdjustment,
     ),
   };
 
@@ -3355,6 +3363,7 @@ function createNextCompactionConfig(
   current: CompactionConfig,
   durablePromptMessageCount: number | undefined,
   result: HarnessStepResult,
+  ephemeralInputTokenAdjustment = 0,
 ): CompactionConfig {
   const next: {
     failedAttemptInputTokens?: number;
@@ -3378,7 +3387,10 @@ function createNextCompactionConfig(
     result.usage?.inputTokens !== undefined &&
     durablePromptMessageCount !== undefined
   ) {
-    next.lastKnownInputTokens = result.usage.inputTokens;
+    next.lastKnownInputTokens = Math.max(
+      0,
+      result.usage.inputTokens - ephemeralInputTokenAdjustment,
+    );
     next.lastKnownPromptMessageCount = durablePromptMessageCount;
   }
 

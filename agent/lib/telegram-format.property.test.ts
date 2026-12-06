@@ -303,6 +303,17 @@ await test("validateCopyTextButtons: сохраняет команды с > и <
   );
   assert.equal(errors.length, 0);
 
+  const awkCmd = "awk '{print $1}' log > top.txt && echo $$ && cat < in $& x";
+  const awkOut = validateCopyTextButtons(
+    `<tg-button-row><tg-button type="copy_text" text="${awkCmd}">Копировать</tg-button></tg-button-row>`,
+  );
+  assert.ok(
+    awkOut.includes(
+      "text=\"awk '{print $1}' log &gt; top.txt && echo $$ && cat &lt; in $& x\"",
+    ),
+    `команда со знаком $ и >/< не должна портиться: ${awkOut}`,
+  );
+
   const malformed = validateCopyTextButtons(
     `<tg-button-row><tg-button type="copy_text">Без атрибута</tg-button></tg-button-row>`,
   );
@@ -317,8 +328,22 @@ await test(`validateCopyTextButtons: любая оставшаяся copy_text �
   fc.assert(
     fc.property(
       fc.array(
-        fc.constantFrom("a", "b", "1", " ", ">", "<", "&amp;", "&gt;", "😀"),
-        { minLength: 0, maxLength: 280 },
+        fc.constantFrom(
+          "a",
+          "b",
+          "1",
+          " ",
+          ">",
+          "<",
+          "&amp;",
+          "&gt;",
+          "😀",
+          "$1",
+          "$$",
+          "$&",
+          "$'",
+        ),
+        { minLength: 0, maxLength: 260 },
       ),
       (parts) => {
         const raw = parts.join("");
@@ -330,6 +355,13 @@ await test(`validateCopyTextButtons: любая оставшаяся copy_text �
           kept,
           decoded.length >= 1 && decoded.length <= BUTTON_COPY_TEXT_MAX_CHARS,
         );
+        if (kept) {
+          const expectedAttr = raw.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+          assert.ok(
+            out.includes(`text="${expectedAttr}"`),
+            `знаки $ не должны портить значение атрибута: ${out}`,
+          );
+        }
       },
     ),
     { seed: SEED, numRuns: 300 },

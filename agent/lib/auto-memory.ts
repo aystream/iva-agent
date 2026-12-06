@@ -161,7 +161,9 @@ function isRelevantHit(hit: AutoMemoryHit): boolean {
   const matchedTokens = hit.matchedTokens ?? 0;
   const titleMatch = hit.titleMatch === true;
   const totalDocs = hit.totalDocs ?? 0;
-  const rareLimit = Math.max(2, Math.floor(totalDocs * 0.05));
+  // На больших vault (тысячи карточек) 5 % даёт сотни документов, поэтому держим верхний
+  // потолок 50: «редкое» совпадение обязано выделять конкретную тему, а не бытовую лексику.
+  const rareLimit = Math.min(Math.max(2, Math.floor(totalDocs * 0.05)), 50);
   const minTitleDf = hit.minTitleMatchDf ?? hit.minMatchedDf ?? totalDocs;
   const rareTitleMatch = titleMatch && totalDocs > 0 && minTitleDf <= rareLimit;
 
@@ -170,10 +172,10 @@ function isRelevantHit(hit: AutoMemoryHit): boolean {
   if (rareTitleMatch && cov >= 0.25) return true;
 
   if (cov < AUTO_MEMORY_MIN_COVERAGE) return false;
-  if (queryTokens >= 2) return matchedTokens >= 2;
-
   const minMatchedDf = hit.minMatchedDf ?? totalDocs;
-  return totalDocs > 0 && minMatchedDf <= rareLimit;
+  if (totalDocs <= 0 || minMatchedDf > rareLimit) return false;
+
+  return matchedTokens >= Math.min(2, queryTokens);
 }
 
 function sanitizeInlineField(value: string, maxLen: number): string {
@@ -191,21 +193,23 @@ export function formatAutoMemoryBlock(
 
   const lines = selected.map((hit) => {
     const safeFile = sanitizeInlineField(hit.file, AUTO_MEMORY_MAX_FILE);
+    const verdict = sanitizeInbound(hit.snippet, AUTO_MEMORY_MAX_SNIPPET, {
+      surface: "web",
+    });
+    // При сигнале атаки в снипете карточки — не вносим её текст и метаданные в контекст,
+    // оставляем только безопасный путь для осознанного чтения.
+    if (hasInboundAttackSignal(verdict)) {
+      return `- ${safeFile}`;
+    }
     const meta = [hit.status, hit.confidence]
       .map((field) => sanitizeInlineField(field, AUTO_MEMORY_MAX_META))
       .filter(Boolean)
       .join(", ");
     const tag = meta ? ` (${meta})` : "";
-
-    const verdict = sanitizeInbound(hit.snippet, AUTO_MEMORY_MAX_SNIPPET, {
-      surface: "web",
-    });
-    // При сигнале атаки в снипете карточки — не вносим её текст в контекст,
-    // оставляем только безопасный путь для осознанного чтения.
-    if (hasInboundAttackSignal(verdict)) {
-      return `- ${safeFile}${tag}`;
-    }
-    const safeSnippet = verdict.text.replace(/\s+/gu, " ").trim();
+    const safeSnippet = verdict.text
+      .replace(/[\r\n[\]]+/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim();
     return safeSnippet
       ? `- ${safeFile}${tag}: ${safeSnippet}`
       : `- ${safeFile}${tag}`;

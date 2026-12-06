@@ -130,6 +130,15 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Full output saved to:", capped)
             self.assertEqual(len(list(Path(tmp).glob("list_messages-*.txt"))), 1)
 
+    def test_unwritable_spill_dir_reports_not_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "not-a-dir"
+            blocker.write_text("file", encoding="utf-8")
+            big = "line\n" * 400
+            capped = cap_tool_output("list_messages", big, max_chars=600, output_dir=blocker)
+            self.assertIn("Full output not saved.", capped)
+            self.assertNotIn("read the saved file", capped)
+
     async def test_install_tool_contracts_prunes_stale_spills_on_startup(self):
         with tempfile.TemporaryDirectory() as tmp:
             stale = Path(tmp) / "list_messages-20200101T000000Z-deadbeef.txt"

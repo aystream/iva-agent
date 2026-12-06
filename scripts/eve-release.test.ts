@@ -348,6 +348,25 @@ test("fork release reads repo from eve.lock.json and rejects mismatched origin",
   );
   assert.equal(f.calls().length, 0, "при конфликте origin тег не пушится");
 
+  // Неразобранный не-GitHub origin также отклоняется до пуша тега.
+  f.git(
+    "remote",
+    "set-url",
+    "origin",
+    "https://gitlab.example.invalid/a/b.git",
+  );
+  const unparseable = f.run();
+  assert.notEqual(
+    unparseable.status,
+    0,
+    unparseable.stdout + unparseable.stderr,
+  );
+  assert.match(
+    unparseable.stdout + unparseable.stderr,
+    /Cannot parse GitHub owner\/repo from origin URL/u,
+  );
+  assert.equal(f.calls().length, 0, "при неразобранном origin тег не пушится");
+
   // Совпадающий origin проходит без передачи EVE_RELEASE_REPO — берёт repo из eve.lock.json.
   f.git("remote", "set-url", "origin", `https://github.com/${forkRepo}.git`);
   const ok = f.run();

@@ -929,7 +929,7 @@ export function validateCopyTextButtons(md: string): string {
           .replace(/>/g, "&gt;");
         const fixedAttrs = attrs.replace(
           TEXT_ATTR_RE,
-          `${match[1]}${quote}${escapedValue}${quote}`,
+          () => `${match[1]}${quote}${escapedValue}${quote}`,
         );
         return `<tg-button${fixedAttrs}>${label}</tg-button>`;
       }

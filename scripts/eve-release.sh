@@ -3,7 +3,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$repo_root"
 [[ -z "$(git status --porcelain --untracked-files=all)" ]] || { echo 'Commit changes before preparing eve.' >&2; exit 1; }
-version="0.51.1-iva.13-ds.2"
+version="0.51.1-iva.13-ds.3"
 default_repo="$(node -e 'try{const r=JSON.parse(require("fs").readFileSync("eve.lock.json","utf8")).repo;if(typeof r==="string"&&r.length>0)process.stdout.write(r);}catch{}')"
 repo="${EVE_RELEASE_REPO:-${default_repo:-smixs/iva-agent}}"
 
@@ -61,8 +61,12 @@ console.log(`Archive: ${archive}\nURL: ${url}\nIntegrity: ${integrity}`);
 JS
 if [[ "$publish" == true ]]; then
   if origin_url="$(git remote get-url origin 2>/dev/null)"; then
-    origin_repo="$(node -e 'const u=process.argv[1];const m=/github\.com[:\/]([^\/]+\/[^\/]+?)(?:\.git)?$/i.exec(u);if(m)process.stdout.write(m[1].toLowerCase());' "$origin_url")"
-    if [[ -n "$origin_repo" && "$origin_repo" != "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ]]; then
+    origin_repo="$(node -e 'const u=process.argv[1].replace(/\/+$/,"");const m=/github\.com[:\/]([^\/]+\/[^\/]+?)(?:\.git)?$/i.exec(u);if(m)process.stdout.write(m[1].toLowerCase());' "$origin_url")"
+    if [[ -z "$origin_repo" ]]; then
+      echo "Cannot parse GitHub owner/repo from origin URL ($origin_url)." >&2
+      exit 1
+    fi
+    if [[ "$origin_repo" != "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ]]; then
       echo "origin ($origin_repo) does not match release repo ($repo)." >&2
       exit 1
     fi
