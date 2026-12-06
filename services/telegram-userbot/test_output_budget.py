@@ -1,0 +1,145 @@
+"""Unit tests for telegram-userbot output capping and core tool profile."""
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from serve import CORE_EXPOSED_TOOLS, _prune_to_core_tools
+from tool_contracts import (
+    DEFAULT_MAX_OUTPUT_CHARS,
+    MAX_SPILL_FILES,
+    cap_tool_output,
+    install_tool_contracts,
+    resolve_max_output_chars,
+)
+
+
+class _FakeMcp:
+    def __init__(self, tools):
+        self._tools = {tool.name: tool for tool in tools}
+        self._fns = {}
+
+    async def list_tools(self):
+        return list(self._tools.values())
+
+    def remove_tool(self, name):
+        self._tools.pop(name, None)
+        self._fns.pop(name, None)
+
+    def add_tool(self, fn, *, name, **meta):
+        self._fns[name] = fn
+        self._tools[name] = SimpleNamespace(name=name, **meta)
+
+    async def call(self, name, **kwargs):
+        return await self._fns[name](**kwargs)
+
+
+class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
+    def test_short_and_non_string_outputs_pass_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            short = "hello world"
+            self.assertEqual(
+                cap_tool_output("list_messages", short, max_chars=100, output_dir=tmp),
+                short,
+            )
+            payload = {"messages": [1, 2, 3]}
+            self.assertIs(
+                cap_tool_output("list_messages", payload, max_chars=10, output_dir=tmp),
+                payload,
+            )
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_oversized_output_is_capped_and_spilled_to_private_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = [f"[{i:04d}] message payload line content" for i in range(1200)]
+            big = "\n".join(lines)
+            self.assertGreater(len(big), DEFAULT_MAX_OUTPUT_CHARS)
+
+            capped = cap_tool_output(
+                "list_messages",
+                big,
+                max_chars=DEFAULT_MAX_OUTPUT_CHARS,
+                output_dir=tmp,
+            )
+            self.assertLessEqual(len(capped), DEFAULT_MAX_OUTPUT_CHARS)
+            self.assertIn("TRUNCATED by telegram-userbot:", capped)
+            self.assertIn("truncated=true", capped)
+            self.assertIn(f"/{len(big)} chars", capped)
+            self.assertIn("Full output saved to:", capped)
+
+            spills = list(Path(tmp).glob("list_messages-*.txt"))
+            self.assertEqual(len(spills), 1)
+            self.assertEqual(spills[0].read_text(encoding="utf-8"), big)
+            mode = stat.S_IMODE(spills[0].stat().st_mode)
+            self.assertEqual(mode & 0o077, 0, f"spill file must be private, got {oct(mode)}")
+
+    def test_cap_can_be_disabled_or_configured_by_env(self):
+        with patch.dict(os.environ, {"TELEGRAM_USERBOT_MAX_OUTPUT_CHARS": "2048"}):
+            self.assertEqual(resolve_max_output_chars(), 2048)
+        with patch.dict(os.environ, {"TELEGRAM_USERBOT_MAX_OUTPUT_CHARS": "bad"}):
+            self.assertEqual(resolve_max_output_chars(), DEFAULT_MAX_OUTPUT_CHARS)
+        big = "x" * 50_000
+        self.assertEqual(cap_tool_output("list_messages", big, max_chars=0), big)
+
+    def test_spill_directory_prunes_old_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = "a" * 2000
+            for _ in range(MAX_SPILL_FILES + 5):
+                cap_tool_output("search_messages", big, max_chars=500, output_dir=tmp)
+            spills = list(Path(tmp).glob("search_messages-*.txt"))
+            self.assertLessEqual(len(spills), MAX_SPILL_FILES)
+
+    async def test_install_tool_contracts_wraps_output_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def list_messages(chat_id: str, limit: int = 100) -> str:
+                return "\n".join(f"msg {i} in {chat_id}" for i in range(limit))
+
+            descriptor = SimpleNamespace(
+                name="list_messages",
+                title=None,
+                description="List messages",
+                annotations=None,
+                icons=None,
+                meta=None,
+                outputSchema=None,
+                inputSchema={"properties": {"chat_id": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["chat_id"]},
+            )
+            mcp = _FakeMcp([descriptor])
+            result = await install_tool_contracts(
+                mcp,
+                {"list_messages": list_messages},
+                lambda _: None,
+                max_output_chars=600,
+                output_dir=tmp,
+            )
+            self.assertIn("list_messages", result["capped"])
+            out = await mcp.call("list_messages", chat_id="https://t.me/example_news", limit=200)
+            self.assertLessEqual(len(out), 600)
+            self.assertIn("@example_news", out)
+            self.assertIn("TRUNCATED by telegram-userbot:", out)
+
+    def test_prune_to_core_tools_keeps_only_curated_subset(self):
+        fake_names = [
+            "list_messages",
+            "list_chats",
+            "send_voice",
+            "create_channel",
+            "promote_admin",
+            "delete_account_stickers",
+        ]
+        mcp = _FakeMcp([SimpleNamespace(name=n) for n in fake_names])
+        removed = _prune_to_core_tools(mcp)
+        self.assertEqual(
+            set(removed),
+            {"create_channel", "promote_admin", "delete_account_stickers"},
+        )
+        remaining = set(mcp._tools.keys())
+        self.assertEqual(remaining, {"list_messages", "list_chats", "send_voice"})
+        self.assertTrue(remaining.issubset(CORE_EXPOSED_TOOLS))
+
+
+if __name__ == "__main__":
+    unittest.main()

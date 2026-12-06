@@ -167,6 +167,46 @@ def _configure_media_roots(runtime) -> None:
             client.download_media = download
 
 
+# Curated tool subset for TELEGRAM_EXPOSED_TOOLS=core: daily read/search,
+# media download, and messaging without exposing ~95 rarely used admin tools.
+CORE_EXPOSED_TOOLS = frozenset({
+    "get_me",
+    "list_accounts",
+    "list_chats",
+    "get_chats",
+    "get_chat",
+    "get_dialogs_json",
+    "list_messages",
+    "get_messages",
+    "get_history",
+    "get_message_context",
+    "search_messages",
+    "search_global",
+    "resolve_username",
+    "get_media_info",
+    "download_media",
+    "send_message",
+    "reply_to_message",
+    "send_file",
+    "send_voice",
+    "forward_message",
+    "mark_as_read",
+})
+
+
+def _prune_to_core_tools(mcp) -> list[str]:
+    """Prune tools outside CORE_EXPOSED_TOOLS when TELEGRAM_EXPOSED_TOOLS=core."""
+    import asyncio
+
+    tools = asyncio.run(mcp.list_tools())
+    removed = []
+    for tool in tools:
+        if tool.name not in CORE_EXPOSED_TOOLS:
+            mcp.remove_tool(tool.name)
+            removed.append(tool.name)
+    return removed
+
+
 def main() -> None:
     import asyncio
 
@@ -192,11 +232,18 @@ def main() -> None:
     _configure_media_roots(runtime)
     import telegram_mcp.tools  # noqa: F401 — registers all tools with `mcp`
 
-    # Honor TELEGRAM_EXPOSED_TOOLS (e.g. "read-only"); upstream normally does this in
-    # its runner, which we bypass. Default "all".
-    removed = _apply_exposed_tools_mode(mcp)
-    if removed:
-        print(f"telegram-userbot: read-only mode, pruned {len(removed)} write tools", file=sys.stderr)
+    # Honor TELEGRAM_EXPOSED_TOOLS ("all" | "read-only" | "core"). Upstream knows
+    # "all" and "read-only"; "core" keeps the curated daily read/send subset so the
+    # model does not navigate 60+ rarely used tools.
+    exposed_mode = (os.getenv("TELEGRAM_EXPOSED_TOOLS") or "all").strip().lower()
+    if exposed_mode == "core":
+        removed = _prune_to_core_tools(mcp)
+        if removed:
+            print(f"telegram-userbot: core mode, pruned {len(removed)} rarely used tools", file=sys.stderr)
+    else:
+        removed = _apply_exposed_tools_mode(mcp)
+        if removed:
+            print(f"telegram-userbot: read-only mode, pruned {len(removed)} write tools", file=sys.stderr)
 
     print(f"telegram-userbot: аккаунты: {', '.join(clients)}", file=sys.stderr)
 
@@ -242,7 +289,12 @@ def main() -> None:
     async def amain() -> None:
         from tool_contracts import install_tool_contracts
 
-        repaired = await install_tool_contracts(mcp, vars(telegram_mcp.tools), get_client)
+        repaired = await install_tool_contracts(
+            mcp,
+            vars(telegram_mcp.tools),
+            get_client,
+            output_dir=_data_dir() / "userbot-files" / "outputs",
+        )
         print(
             f"telegram-userbot: nullable signatures repaired for {len(repaired['nullable'])} tools",
             file=sys.stderr,
