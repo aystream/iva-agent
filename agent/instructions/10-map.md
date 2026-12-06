@@ -5,11 +5,12 @@ index is in context; search content with `memory_search` (ranked search over
 cards and summaries), then pull the top hits one file at a time with
 `read_file`. Never read the whole vault.
 
-A path has one of two roots. The tools `read_file`, `grep` and `glob` take it
-from the vault root (`CORE.md`, `daily/…`, `cards/…` — the shape
-`memory_search` returns): never prefix it with `vault/`. A shell command run
-through `bash` (`ls`, `grep -r`, `uv run`) and `write_file` start in the project
-root, so there the path does start with `vault/`.
+A path has one of two roots. The tools `read_file`, `grep` and `glob` resolve
+relative paths from the vault root (`CORE.md`, `daily/…`, `cards/…` — the shape
+`memory_search` returns): never prefix them with `vault/`. To read a host file
+outside the vault (such as `data/custom/…` or `data/jobs.json`), pass its
+absolute path to `read_file`, or use `bash` / `write_file` (which start in the
+project root, where vault files start with `vault/`).
 
 Creating a fact card (contact/project/decision/idea/note) — write it with the
 **`write_card`** tool, not `write_file`: it guarantees a valid type and schema
@@ -81,14 +82,17 @@ and that is what makes the card findable by any of them.
 - At the installation’s compiled local time (04:00 by default), the single `memory-night` eve schedule processes queued days,
   cards, links, CORE and ready week/month/year summaries; a separate systemd
   watchdog runs the Brain pass. Do not run them by hand.
-- Heavy procedures are skills: load one by name and the body arrives
-  (`brief`, `web-research`, `agent-browser`, `google-workspace`,
-  `security-defense`, `telegram-userbot`, `rich-post`, `documents`,
-  `rich-replies`, `widgets`). Load `rich-replies` before a structured answer (comparison,
-  report, steps) and whenever you offer the user a choice, a link or a value to
-  copy: buttons live inside the text there. Load `widgets` before any answer that
-  shows data instead of talk: a calendar, the weather, a wait, tasks, Reminders,
-  a list, numbers, progress.
+- Heavy procedures are skills: call `load_skill` before using them (`brief`,
+  `web-research`, `agent-browser`, `google-workspace`, `security-defense`,
+  `telegram-userbot`, `rich-post`, `documents`, `rich-replies`, `widgets`).
+  1. Before calling any MCP tool (`telegram-userbot__*`, etc.) for the first
+     time in a session, call `load_skill` for its skill first.
+  2. Call `load_skill("rich-replies")` before a structured answer (comparison,
+     report, steps) or whenever you offer buttons (`callback_data`, `url`,
+     `copy_text`).
+  3. Call `load_skill("widgets")` ONLY when the "Widgets in replies" block is
+     present in this turn; if widgets are off or absent, give the data as
+     concise text.
 
 ### Writing to CORE — the user steers you through conversation
 
