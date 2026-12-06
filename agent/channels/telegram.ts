@@ -43,6 +43,7 @@ import {
   runTelegramInbound,
   type TelegramInboundMessage,
 } from "../lib/telegram-inbound.js";
+import { autoMemoryContext } from "../lib/auto-memory.ts";
 import { mediaFromRaw } from "../lib/telegram-parts.js";
 import { traceOutbox, traceStatus } from "../lib/trace.js";
 import { chatModelSeesImages, describeImage } from "../vision.js";
@@ -747,6 +748,7 @@ const telegram = telegramChannel({
           setChatStatus(chatKey, { wasCancelled: null });
           return true;
         },
+        recallMemory: (text) => autoMemoryContext(text),
       }),
     );
   }),

@@ -87,6 +87,8 @@ export type TelegramInboundEffects = TelegramMediaEffects & {
   readonly consumeCancelledMark: () => boolean;
   // Снимок до занятия чата этим сообщением, сохраняется при завершении прошлого хода.
   readonly receivedDuringTurn?: boolean;
+  // Авто-подмешивание релевантных карточек из vault в ephemeral user-контекст хода.
+  readonly recallMemory?: (text: string) => Promise<string | null>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -809,6 +811,12 @@ export async function runTelegramInbound(
     // записи метка до модели не доедет.
     if ((carrier.flagged || label !== null) && carrier.entries.length)
       return withPre({ auth: buildAuth(message), context: carrier.entries });
+    const memoryHint =
+      label === null && !carrier.flagged && effects.recallMemory
+        ? await effects.recallMemory(singleReading?.text ?? "")
+        : null;
+    if (memoryHint)
+      return withPre({ auth: buildAuth(message), context: [memoryHint] });
     return withPre({ auth: buildAuth(message) });
   }
 

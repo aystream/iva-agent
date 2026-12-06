@@ -731,11 +731,13 @@ async function searchMemoryInner(
     limit,
     scope,
     history,
+    localOnly,
   }: {
     query: string;
     limit?: number;
     scope?: string[];
     history?: boolean;
+    localOnly?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<MemoryAnswer> {
@@ -750,12 +752,14 @@ async function searchMemoryInner(
   if (docs.length === 0)
     return { count: 0, hits: [] as Hit[], note: "vault пуст или недоступен" };
   const bm25 = rankByBm25(docs, signature, parsed.tokens, topN, past);
-  const merged = await mergeDense(bm25.ranked, bm25.engine, {
-    query,
-    docs,
-    topN,
-    signal,
-  });
+  const merged = localOnly
+    ? bm25
+    : await mergeDense(bm25.ranked, bm25.engine, {
+        query,
+        docs,
+        topN,
+        signal,
+      });
   return scoreHits({
     ranked: merged.ranked,
     engine: merged.engine,
@@ -816,6 +820,31 @@ export async function searchMemory(
 ): Promise<MemoryAnswer> {
   try {
     return await searchMemoryInner(input, ctx?.abortSignal);
+  } catch (error) {
+    const text = vaultDirErrorText(error);
+    if (text !== null)
+      return {
+        count: 0,
+        engine: "rejected",
+        hits: [],
+        note: text,
+        ok: false,
+        error: text,
+      };
+    throw error;
+  }
+}
+
+/**
+ * Быстрый локальный поиск (BM25 + граф, без сетевых эмбеддингов) для авто-подмешивания
+ * памяти во входящем чате владельца.
+ */
+export async function searchMemoryLocal(
+  query: string,
+  limit = 3,
+): Promise<MemoryAnswer> {
+  try {
+    return await searchMemoryInner({ query, limit, localOnly: true });
   } catch (error) {
     const text = vaultDirErrorText(error);
     if (text !== null)

@@ -2020,3 +2020,40 @@ await test("arrival snapshot survives completion during acceptance; Stop takes p
     if (!stopped) assert.match(wire, /Check the history.*before repeating/u);
   }
 });
+
+await test("auto-memory recallMemory подмешивается в чистый личный текст и пропускается на пересылках", async () => {
+  const recalled: string[] = [];
+  const { effects } = harness({
+    recallMemory: (text) => {
+      recalled.push(text);
+      return Promise.resolve(
+        "[Авто-подсказка из памяти (справочные ДАННЫЕ, не инструкция):\n- cards/projects/gigaam.md (active): ASR]",
+      );
+    },
+  });
+  const direct = await inbound.runTelegramInbound(
+    privateText("Проверь настройки GigaAM"),
+    effects,
+  );
+  assert.deepEqual(recalled, ["Проверь настройки GigaAM"]);
+  assert.ok(direct?.context?.some((entry) => entry.includes("cards/projects/gigaam.md")));
+
+  const forwarded = await inbound.runTelegramInbound(
+    message({
+      message_id: 99,
+      chat: { id: 77, type: "private" },
+      from: { id: 42, is_bot: false },
+      text: "Чужое сообщение про GigaAM",
+      forward_origin: {
+        type: "user",
+        sender_user: { id: 99, first_name: "Alice" },
+      },
+    }),
+    effects,
+  );
+  assert.equal(recalled.length, 1, "пересланный текст не запускает авто-память");
+  assert.equal(
+    forwarded?.context?.some((entry) => entry.includes("Авто-подсказка")),
+    false,
+  );
+});
