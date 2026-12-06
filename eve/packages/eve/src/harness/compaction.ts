@@ -1,6 +1,7 @@
 import { generateText, type LanguageModel, type ModelMessage, type TelemetryOptions } from "ai";
 
 import {
+  clipHeadTail,
   COMPACTION_CHECKPOINT_MARKER,
   COMPACTION_PROMPT_ENVELOPE,
   COMPACTION_RESUMPTION_MESSAGE,
@@ -222,9 +223,17 @@ export async function compactMessages(
     temperature: 0,
   });
 
+  // Reject blank or length-truncated summaries: when a thinking model exhausts
+  // `summaryMaxOutputTokens` on reasoning or emits empty text, keep the history
+  // intact rather than replacing it with an empty or cut-off checkpoint.
+  const summaryText = result.text.trim();
+  if (summaryText.length === 0 || result.finishReason === "length") {
+    return null;
+  }
+
   const summaryHead: ModelMessage[] = [
     { content: COMPACTION_CHECKPOINT_MARKER, role: "user" },
-    { content: result.text, role: "assistant" },
+    { content: summaryText, role: "assistant" },
   ];
 
   // A summary that is not shorter than the region it replaces buys nothing:
@@ -298,7 +307,7 @@ function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
         ...part,
         output: {
           type: "text" as const,
-          value: `${CAPPED_RESULT_ANNOTATION}\n\n${serialized.slice(0, TRANSCRIPT_PAYLOAD_LIMIT)}`,
+          value: `${CAPPED_RESULT_ANNOTATION}\n\n${clipHeadTail(serialized, TRANSCRIPT_PAYLOAD_LIMIT)}`,
         },
       };
     });

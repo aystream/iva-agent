@@ -184,9 +184,13 @@ test("eve archive dependency and installed lock metadata agree", async () => {
   const build = await readJson<EveBuildMetadata>(
     path.join(INSTALLED_ROOT, "BUILD.json"),
   );
+  const reference = await readJson<{ readonly repo?: string }>(
+    path.join(ROOT, "eve.lock.json"),
+  );
   const entry = lock.packages["node_modules/eve"];
   const have = installed.packages["node_modules/eve"];
-  const url = `https://github.com/smixs/iva-agent/releases/download/eve-${build.packageVersion}/eve-${build.packageVersion}.tgz`;
+  const repo = reference.repo ?? "smixs/iva-agent";
+  const url = `https://github.com/${repo}/releases/download/eve-${build.packageVersion}/eve-${build.packageVersion}.tgz`;
   assert.ok(entry && have);
   assert.equal(entry.version, build.packageVersion);
   assert.equal(pkg.dependencies.eve, url);

@@ -3,7 +3,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$repo_root"
 [[ -z "$(git status --porcelain --untracked-files=all)" ]] || { echo 'Commit changes before preparing eve.' >&2; exit 1; }
-version="0.51.1-iva.13"
+version="0.51.1-iva.13-ds.1"
+repo="${EVE_RELEASE_REPO:-smixs/iva-agent}"
 
 publish=false
 if [[ "${1:-}" == --publish ]]; then publish=true; shift; fi
@@ -23,12 +24,12 @@ trap 'rm -rf "$stage"' EXIT
 tar -xzf "$archive" -C "$stage"
 source_hash="$(node scripts/lib/eve-tree-hash.ts source eve)"
 packed_hash="$(node scripts/lib/eve-tree-hash.ts packed "$stage/package")"
-url="https://github.com/smixs/iva-agent/releases/download/eve-$version/eve-$version.tgz"
-node --input-type=module - "$archive" "$stage/package" "$version" "$url" "$source_hash" "$packed_hash" "$publish" <<'JS'
+url="https://github.com/$repo/releases/download/eve-$version/eve-$version.tgz"
+node --input-type=module - "$archive" "$stage/package" "$version" "$url" "$source_hash" "$packed_hash" "$publish" "$repo" <<'JS'
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-const [archive, root, version, url, sourceHash, packedHash, publish] = process.argv.slice(2);
+const [archive, root, version, url, sourceHash, packedHash, publish, repo] = process.argv.slice(2);
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const build = json(`${root}/BUILD.json`), eve = json(`${root}/package.json`);
 assert.equal(build.sourceTreeHash, sourceHash, 'Existing archive is stale: choose a new version.');
@@ -38,7 +39,10 @@ assert.equal(eve.version, version);
 const integrity = 'sha512-' + createHash('sha512').update(readFileSync(archive)).digest('base64');
 const pkg = json('package.json'), lock = json('package-lock.json');
 const entry = lock.packages['node_modules/eve'];
-const reference = {version, sourceTreeHash: sourceHash, packedTreeHash: packedHash};
+const reference =
+  repo === 'smixs/iva-agent'
+    ? {version, sourceTreeHash: sourceHash, packedTreeHash: packedHash}
+    : {version, repo, sourceTreeHash: sourceHash, packedTreeHash: packedHash};
 if (publish === 'true') {
   assert.equal(pkg.dependencies.eve, url);
   assert.equal(lock.packages[''].dependencies.eve, url);
@@ -64,19 +68,19 @@ if [[ "$publish" == true ]]; then
     git tag "$tag" "$commit"
   fi
   git push origin "refs/tags/$tag"
-  if assets="$(gh release view "$tag" --repo smixs/iva-agent --json assets --jq '.assets[].name' 2>"$stage/release-error")"; then
+  if assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' 2>"$stage/release-error")"; then
     :
   elif grep -qiE 'release not found|HTTP 404' "$stage/release-error"; then
-    gh release create "$tag" --repo smixs/iva-agent --verify-tag --latest=false --title "$tag" --notes "eve source archive for Iva."
+    gh release create "$tag" --repo "$repo" --verify-tag --latest=false --title "$tag" --notes "eve source archive for Iva."
     assets=""
   else
     cat "$stage/release-error" >&2; exit 1
   fi
   if [[ $'\n'"$assets"$'\n' == *$'\n'"eve-$version.tgz"$'\n'* ]]; then
-    gh release download "$tag" --repo smixs/iva-agent --pattern "eve-$version.tgz" --output "$stage/existing.tgz"
+    gh release download "$tag" --repo "$repo" --pattern "eve-$version.tgz" --output "$stage/existing.tgz"
     cmp -s "$archive" "$stage/existing.tgz" || { echo 'Опубликованный архив неизменяем: нужен новый N.' >&2; exit 1; }
   else
-    gh release upload "$tag" "$archive" --repo smixs/iva-agent
+    gh release upload "$tag" "$archive" --repo "$repo"
   fi
   curl --fail --location --silent --show-error "$url" --output "$stage/download.tgz"
   cmp -s "$archive" "$stage/download.tgz" || { echo 'Published archive integrity differs.' >&2; exit 1; }

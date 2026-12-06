@@ -331,11 +331,86 @@ function renderConversationText(value: string, limit?: number): string {
   return limit === undefined ? value.trim() : capText(value, limit);
 }
 
-function capText(value: string, limit: number): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length <= limit) {
-    return normalized;
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function slicePrefixSafe(value: string, maxLength: number): string {
+  if (maxLength <= 0) {
+    return "";
+  }
+  if (maxLength >= value.length) {
+    return value;
+  }
+  let end = maxLength;
+  if (end > 0 && isHighSurrogate(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function sliceSuffixSafe(value: string, maxLength: number): string {
+  if (maxLength <= 0) {
+    return "";
+  }
+  if (maxLength >= value.length) {
+    return value;
+  }
+  let start = value.length - maxLength;
+  if (start < value.length && isLowSurrogate(value.charCodeAt(start))) {
+    start += 1;
+  }
+  return value.slice(start);
+}
+
+/**
+ * Clips text to at most `limit` UTF-16 code units while preserving both its
+ * start and its end (where errors and exit codes live) and never leaving an
+ * unpaired UTF-16 surrogate.
+ */
+export function clipHeadTail(
+  value: string,
+  limit: number,
+  options?: { readonly normalizeWhitespace?: boolean },
+): string {
+  const wellFormed = value.toWellFormed();
+  const text =
+    options?.normalizeWhitespace === true
+      ? wellFormed.replace(/\s+/g, " ").trim()
+      : wellFormed;
+  if (text.length <= limit) {
+    return text;
+  }
+  if (limit <= 1) {
+    return limit <= 0 ? "" : "…";
   }
 
-  return `${normalized.slice(0, limit).trimEnd()}…`;
+  const maxMarkerLength = `… [${text.length} chars omitted] …`.length + 2;
+  if (limit <= maxMarkerLength + 16) {
+    return `${slicePrefixSafe(text, limit - 1).trimEnd()}…`;
+  }
+
+  const contentBudget = limit - maxMarkerLength;
+  const headBudget = Math.ceil(contentBudget * 0.6);
+  const tailBudget = contentBudget - headBudget;
+  const head = slicePrefixSafe(text, headBudget).trimEnd();
+  const tail = sliceSuffixSafe(text, tailBudget).trimStart();
+  const omitted = Math.max(0, text.length - head.length - tail.length);
+  if (omitted === 0) {
+    return `${slicePrefixSafe(text, limit - 1).trimEnd()}…`;
+  }
+
+  const separator =
+    options?.normalizeWhitespace === true
+      ? ` … [${omitted} chars omitted] … `
+      : `\n… [${omitted} chars omitted] …\n`;
+  return `${head}${separator}${tail}`;
+}
+
+function capText(value: string, limit: number): string {
+  return clipHeadTail(value, limit, { normalizeWhitespace: true });
 }

@@ -3502,6 +3502,9 @@ async function maybeCompact(input: {
       delete nextCompaction.failedAttemptInputTokens;
     }
     session = { ...session, compaction: nextCompaction };
+    if (compactedOrdinary === null && !needsMemoryCanonicalization) {
+      return { compacted: false, messages, session };
+    }
   }
 
   if (input.onCompaction) {
