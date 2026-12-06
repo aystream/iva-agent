@@ -8,10 +8,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
+import fc from "fast-check";
 import {
   compactMessages,
   shouldCompact,
 } from "../node_modules/eve/dist/src/harness/compaction.js";
+import {
+  clipHeadTail,
+  createCompactionPrompt,
+} from "../node_modules/eve/dist/src/harness/compaction-prompt.js";
 import { estimateTokens } from "../node_modules/eve/dist/src/harness/token-estimate.js";
 
 const CONFIG = {
@@ -20,11 +25,14 @@ const CONFIG = {
   summaryMaxOutputTokens: 8_192,
 };
 
-const summarizer = (summary: string) =>
+const summarizer = (
+  summary: string,
+  finishReason: "stop" | "length" = "stop",
+) =>
   new MockLanguageModelV4({
     doGenerate: async () => ({
       content: [{ type: "text", text: summary }],
-      finishReason: { unified: "stop", raw: "stop" },
+      finishReason: { unified: finishReason, raw: finishReason },
       usage: {
         inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
         outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -188,5 +196,106 @@ void test("сокращение хвоста: вытесненный вопро�
   assert.ok(
     !replacement.includes(earliest),
     "тело вытесненного вопроса не удерживается целиком",
+  );
+});
+
+const LONE_SURROGATE =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
+
+void test("пустой или обрезанный по length пересказ отвергается без изменения истории", async () => {
+  const messages: ModelMessage[] = [
+    { role: "user", content: `OLD_START ${"context ".repeat(60_000)}` },
+    { role: "assistant", content: "old reply" },
+    { role: "user", content: "LATEST_QUESTION" },
+  ];
+  const snapshot = structuredClone(messages);
+
+  for (const [label, model] of [
+    ["empty", summarizer("")],
+    ["whitespace", summarizer(" \n\t ")],
+    ["length-truncated", summarizer("Partial summary cut off", "length")],
+  ] as const) {
+    const result = await compactMessages(messages, model, CONFIG);
+    assert.equal(result, null, `${label}: пересказ должен быть отклонён`);
+    assert.equal(model.doGenerateCalls.length, 1, `${label}: один вызов`);
+    assert.deepEqual(messages, snapshot, `${label}: исходная история не тронута`);
+  }
+});
+
+void test("обрезка длинного вывода инструмента сохраняет начало, конец и не рвёт суррогатные пары", async () => {
+  const emojiOutput = `HEAD_START ${"😀".repeat(1_500)} exitCode: 1 TAIL_ERROR`;
+  const messages: ModelMessage[] = [
+    { role: "user", content: "Запусти проверку" },
+    {
+      role: "assistant",
+      content: [
+        { type: "tool-call", toolCallId: "c1", toolName: "bash", input: {} },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "c1",
+          toolName: "bash",
+          output: { type: "text", value: emojiOutput },
+        },
+      ],
+    },
+    { role: "assistant", content: "упало" },
+    { role: "user", content: "что в логе?" },
+  ];
+
+  const model = summarizer("Unused summary.");
+  const result = await compactMessages(messages, model, {
+    threshold: 100_000,
+    recentWindowTokens: 50,
+    summaryMaxOutputTokens: 1_000,
+  });
+  assert.ok(result !== null, "эвристическая обрезка прошла");
+  assert.equal(model.doGenerateCalls.length, 0, "LLM не вызывался");
+  const toolMessage = result.find((m) => m.role === "tool");
+  assert.ok(toolMessage && Array.isArray(toolMessage.content));
+  const part = toolMessage.content[0] as { output?: { value?: string } };
+  const capped = part.output?.value ?? "";
+  assert.ok(capped.includes("HEAD_START"), "начало сохранено");
+  assert.ok(capped.includes("TAIL_ERROR"), "конец с ошибкой сохранён");
+  assert.ok(capped.includes("chars omitted"), "пометка пропуска присутствует");
+  assert.equal(capped.isWellFormed(), true, "нет одиночных суррогатов");
+  assert.doesNotMatch(capped, LONE_SURROGATE);
+
+  const prompt = createCompactionPrompt({
+    messages,
+    previousCheckpoint: undefined,
+    transcriptBudgetTokens: 1_000,
+  });
+  assert.ok(prompt.prompt.includes("TAIL_ERROR"), "транскрипт сохраняет хвост");
+  assert.equal(prompt.prompt.isWellFormed(), true, "транскрипт well-formed");
+});
+
+const CLIP_SEED = 20261206;
+
+void test(`clipHeadTail: длина <= limit и валидный UTF-16 на любых строках (fast-check seed ${CLIP_SEED})`, () => {
+  const chunkArb = fc.oneof(
+    fc.string({ minLength: 0, maxLength: 40 }),
+    fc.constantFrom("😀", "🧪", "👨‍👩‍👧‍👦", "Привет", "\\u001b", "\n\t  "),
+  );
+  fc.assert(
+    fc.property(
+      fc.array(chunkArb, { minLength: 1, maxLength: 80 }).map((xs) => xs.join("")),
+      fc.integer({ min: 0, max: 300 }),
+      fc.boolean(),
+      (input, limit, normalizeWhitespace) => {
+        const clipped = clipHeadTail(input, limit, { normalizeWhitespace });
+        assert.ok(
+          clipped.length <= limit,
+          `length ${clipped.length} > limit ${limit}`,
+        );
+        assert.equal(clipped.isWellFormed(), true, "lone surrogate produced");
+        assert.doesNotMatch(clipped, LONE_SURROGATE);
+      },
+    ),
+    { seed: CLIP_SEED, numRuns: 300 },
   );
 });

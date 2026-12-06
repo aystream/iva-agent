@@ -199,6 +199,11 @@ test("отклонённый пересказ: история цела, повт
   const first = await contextStorage.run(new ContextContainer(), () =>
     harness(smallThreshold, { message: "hi" }),
   );
+  assert.equal(
+    events.includes("compaction.completed"),
+    false,
+    "отклонённый пересказ не шлёт compaction.completed",
+  );
   const summaryCalls = () =>
     used.doGenerateCalls.filter((call) =>
       JSON.stringify(call.prompt).includes("CHECKPOINT"),
