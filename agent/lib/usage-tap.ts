@@ -73,7 +73,7 @@ export function stepUsageLabel(event: unknown, sessionId: string): UsageLabel {
 }
 
 /** Промпт — это компактация eve, а не шаг хода. */
-function isCompactionPrompt(prompt: ProviderPrompt): boolean {
+export function isCompactionPrompt(prompt: ProviderPrompt): boolean {
   return prompt.some(
     (message) =>
       message.role === "system" &&

@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { streamText } from "ai";
 import type { ZodType } from "zod";
-import { makeTextModel, providerConfig, providerName } from "#provider.ts";
+import {
+  lowReasoningProviderOptions,
+  makeTextModel,
+  providerConfig,
+  providerName,
+} from "#provider.ts";
 import { appendUsage, usageRecord } from "#lib/usage.ts";
 import { sdkUsageTokens } from "#lib/usage-tap.ts";
 import {
@@ -114,9 +119,10 @@ const model = makeTextModel({
 });
 const SYSTEM =
   "Ты выполняешь один шаг ночной памяти. Ответ — один JSON-объект по формату из инструкции, без пояснений.";
-// Низкое рассуждение там, где провайдер его принимает.
-const openai = { reasoningEffort: "low", reasoningSummary: null };
-const low = providerName === "codex" ? { providerOptions: { openai } } : {};
+// Низкое рассуждение там, где провайдер его принимает (codex, opencode, ollama, custom+reasoning).
+const low = lowReasoningProviderOptions
+  ? { providerOptions: lowReasoningProviderOptions }
+  : {};
 
 export const ceiling = {
   calls: 0,

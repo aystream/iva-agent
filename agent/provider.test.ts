@@ -2491,3 +2491,102 @@ await test("codex: generateText с молчащим потоком обрыва�
   await rejected;
   assert.equal(providerSignal?.aborted, true);
 });
+
+await test("opencode: при THINKING_EFFORT=max свёртка и lowReasoningProviderOptions шлют reasoning_effort=low, не max", async (t) => {
+  const opencode = await loadOpencodeProvider(
+    {
+      OPENCODE_API_KEY: "test-go-key",
+      OPENCODE_MODEL: "deepseek-v4.1-flash",
+      THINKING_EFFORT: "max",
+    },
+    "effort=max-compaction-low",
+  );
+  assert.equal(opencode.compatibleThinkingEffort, "xhigh");
+  assert.deepEqual(opencode.lowReasoningProviderOptions, {
+    openaiCompatible: { reasoningEffort: "low" },
+  });
+
+  const chatJson = (text: string) =>
+    new Response(
+      JSON.stringify({
+        id: "cmpl_1",
+        object: "chat.completion",
+        created: 1,
+        model: "deepseek-v4.1-flash",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: text },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+
+  const bodies = captureRequests(t, [
+    () => chatJson("Короткий пересказ разговора."),
+    () => chatJson('{"ok":true}'),
+  ]);
+
+  const model = opencode.makeTextModel({
+    sessionId: "sess-low",
+    chatModelSeesImages: blindToImages,
+  });
+  const compacted = await compactMessages(
+    [
+      { role: "user", content: "подробности ".repeat(60) },
+      { role: "assistant", content: "ответ ".repeat(60) },
+      { role: "user", content: "итог" },
+    ],
+    model,
+    {
+      threshold: 100,
+      recentWindowTokens: 1,
+      summaryMaxOutputTokens: 8_192,
+      thresholdPercent: 0.7,
+    },
+  );
+  assert.ok(compacted !== null);
+  assert.equal(bodies.length, 1);
+  assert.equal(
+    bodies[0].reasoning_effort,
+    "low",
+    "свёртка на OpenCode Go шлёт low, не max и не xhigh",
+  );
+
+  // То же самое для ночного вызова через lowReasoningProviderOptions
+  await generateText({
+    model,
+    prompt: "ночной шаг",
+    maxRetries: 0,
+    providerOptions: opencode.lowReasoningProviderOptions,
+  });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].reasoning_effort, "low");
+});
+
+await test("custom без CUSTOM_REASONING не подмешивает lowReasoningProviderOptions", async () => {
+  const saved = {
+    MODEL_PROVIDER: process.env.MODEL_PROVIDER,
+    CUSTOM_BASE_URL: process.env.CUSTOM_BASE_URL,
+    CUSTOM_MODEL: process.env.CUSTOM_MODEL,
+    CUSTOM_REASONING: process.env.CUSTOM_REASONING,
+  };
+  process.env.MODEL_PROVIDER = "custom";
+  process.env.CUSTOM_BASE_URL = "https://example.invalid/v1";
+  process.env.CUSTOM_MODEL = "my-model";
+  delete process.env.CUSTOM_REASONING;
+  try {
+    const custom = (await import(
+      "./provider.ts?provider=custom-low-check"
+    )) as ProviderModule;
+    assert.equal(custom.lowReasoningProviderOptions, undefined);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

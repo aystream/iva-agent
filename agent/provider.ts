@@ -55,7 +55,11 @@ import {
 import { toolNameWireMiddleware } from "./lib/tool-wire-name.ts";
 import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
-import { compactionUsageMiddleware, type UsageLabel } from "./lib/usage-tap.ts";
+import {
+  compactionUsageMiddleware,
+  isCompactionPrompt,
+  type UsageLabel,
+} from "./lib/usage-tap.ts";
 import { isRecord } from "../packages/guards/index.ts";
 
 type WrappableModel = Parameters<typeof wrapLanguageModel>[0]["model"];
@@ -237,6 +241,60 @@ export const compatibleThinkingEffort: CompatibleReasoningEffort | undefined =
   (COMPATIBLE_REASONING_EFFORTS as readonly string[]).includes(compatibleEffort)
     ? (compatibleEffort as CompatibleReasoningEffort)
     : undefined;
+
+/**
+ * Низкое рассуждение для фоновых вызовов (свёртка истории и memory-night): чат держит
+ * THINKING_EFFORT владельца (например max), а пересказ и ночная сборка не сжигают бюджет
+ * рассуждения (на OpenCode Go каталог deepseek-v4.1-flash принимает low/high/max).
+ */
+export const lowReasoningProviderOptions:
+  | {
+      readonly openai: {
+        readonly reasoningEffort: "low";
+        readonly reasoningSummary: null;
+      };
+    }
+  | { readonly openaiCompatible: { readonly reasoningEffort: "low" } }
+  | undefined =
+  providerName === "codex" ||
+  (providerName === "opencode" &&
+    providerConfig.opencodeProtocol === "responses")
+    ? { openai: { reasoningEffort: "low", reasoningSummary: null } }
+    : selected.compatibleReasoning || customReasoning
+      ? { openaiCompatible: { reasoningEffort: "low" } }
+      : undefined;
+
+/**
+ * Понижает reasoning_effort до "low" на вызове пересказа при свёртке истории eve.
+ * Вместе с гвардом withMaxEffort это не даёт сжатию упереться в потолок 8 192 токенов
+ * на рассуждениях при THINKING_EFFORT=max.
+ */
+export const compactionEffortMiddleware: LanguageModelMiddleware = {
+  transformParams({ params }) {
+    if (!lowReasoningProviderOptions || !isCompactionPrompt(params.prompt))
+      return Promise.resolve(params);
+    const existing = params.providerOptions ?? {};
+    const merged =
+      "openai" in lowReasoningProviderOptions
+        ? {
+            ...existing,
+            openai: {
+              ...(isRecord(existing.openai) ? existing.openai : {}),
+              ...lowReasoningProviderOptions.openai,
+            },
+          }
+        : {
+            ...existing,
+            openaiCompatible: {
+              ...(isRecord(existing.openaiCompatible)
+                ? existing.openaiCompatible
+                : {}),
+              ...lowReasoningProviderOptions.openaiCompatible,
+            },
+          };
+    return Promise.resolve({ ...params, providerOptions: merged });
+  },
+};
 
 /**
  * При THINKING_EFFORT=max на OpenCode Go (chat/completions) eve не знает литерала "max"
@@ -889,6 +947,7 @@ export function makeTextModel(options: {
       adjacentUserMessagesMiddleware,
       // Порядок свободен: кодирование идемпотентно, других читателей toolName в цепочке нет.
       toolNameWireMiddleware(MODEL_PROVIDERS[providerName].toolNameMax),
+      compactionEffortMiddleware,
       compactionUsageMiddleware(
         options.usage,
         options.model ?? providerConfig.textModel,
