@@ -166,8 +166,14 @@ void test("свёртка крупного multipart-вопроса: запро�
     replacement.includes("LATEST_MULTIPART_REQUEST"),
     "запрос остался в истории отрисованным реплеем",
   );
-  assert.ok(!replacement.includes("A".repeat(600_000)), "base64 не вернулся в историю");
-  assert.ok(!replacement.includes("OLD_QUESTION"), "прежний вопрос не реплеится вместо нового");
+  assert.ok(
+    !replacement.includes("A".repeat(600_000)),
+    "base64 не вернулся в историю",
+  );
+  assert.ok(
+    !replacement.includes("OLD_QUESTION"),
+    "прежний вопрос не реплеится вместо нового",
+  );
 });
 
 void test("сокращение хвоста: вытесненный вопрос попадает в пересказ, последний остаётся дословно", async () => {
@@ -191,8 +197,14 @@ void test("сокращение хвоста: вытесненный вопро�
     summaryPrompt.includes("EARLIEST_QUESTION"),
     "вытесненный из хвоста вопрос представлен в пересказе",
   );
-  assert.ok(replacement.includes("MIDDLE_QUESTION"), "средний вопрос остался дословно");
-  assert.ok(replacement.includes("LATEST_QUESTION"), "последний вопрос остался дословно");
+  assert.ok(
+    replacement.includes("MIDDLE_QUESTION"),
+    "средний вопрос остался дословно",
+  );
+  assert.ok(
+    replacement.includes("LATEST_QUESTION"),
+    "последний вопрос остался дословно",
+  );
   assert.ok(
     !replacement.includes(earliest),
     "тело вытесненного вопроса не удерживается целиком",
@@ -218,7 +230,11 @@ void test("пустой или обрезанный по length пересказ
     const result = await compactMessages(messages, model, CONFIG);
     assert.equal(result, null, `${label}: пересказ должен быть отклонён`);
     assert.equal(model.doGenerateCalls.length, 1, `${label}: один вызов`);
-    assert.deepEqual(messages, snapshot, `${label}: исходная история не тронута`);
+    assert.deepEqual(
+      messages,
+      snapshot,
+      `${label}: исходная история не тронута`,
+    );
   }
 });
 
@@ -283,7 +299,9 @@ void test(`clipHeadTail: длина <= limit и валидный UTF-16 на л�
   );
   fc.assert(
     fc.property(
-      fc.array(chunkArb, { minLength: 1, maxLength: 80 }).map((xs) => xs.join("")),
+      fc
+        .array(chunkArb, { minLength: 1, maxLength: 80 })
+        .map((xs) => xs.join("")),
       fc.integer({ min: 0, max: 300 }),
       fc.boolean(),
       (input, limit, normalizeWhitespace) => {

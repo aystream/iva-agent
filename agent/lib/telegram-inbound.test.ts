@@ -2036,7 +2036,11 @@ await test("auto-memory recallMemory подмешивается в чистый 
     effects,
   );
   assert.deepEqual(recalled, ["Проверь настройки GigaAM"]);
-  assert.ok(direct?.context?.some((entry) => entry.includes("cards/projects/gigaam.md")));
+  assert.ok(
+    direct?.context?.some((entry) =>
+      entry.includes("cards/projects/gigaam.md"),
+    ),
+  );
 
   const forwarded = await inbound.runTelegramInbound(
     message({
@@ -2051,7 +2055,11 @@ await test("auto-memory recallMemory подмешивается в чистый 
     }),
     effects,
   );
-  assert.equal(recalled.length, 1, "пересланный текст не запускает авто-память");
+  assert.equal(
+    recalled.length,
+    1,
+    "пересланный текст не запускает авто-память",
+  );
   assert.equal(
     forwarded?.context?.some((entry) => entry.includes("Авто-подсказка")),
     false,

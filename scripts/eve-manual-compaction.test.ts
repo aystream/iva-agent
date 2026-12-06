@@ -37,7 +37,12 @@ const model = (summary = SUMMARY) =>
             type: "finish",
             finishReason: { unified: "stop", raw: "stop" },
             usage: {
-              inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+              inputTokens: {
+                total: 10,
+                noCache: 10,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
               outputTokens: { total: 5, text: 5, reasoning: 0 },
             },
           });
@@ -63,23 +68,22 @@ const HISTORY: HarnessSession["history"] = [...OLDER, ...TAIL] as never;
 const session = (
   history: HarnessSession["history"] = HISTORY,
   compaction: Record<string, unknown> = {},
-): HarnessSession =>
-  ({
-    agent: {
-      system: "Reply once.",
-      tools: [],
-      modelReference: { id: "iva/step-model" },
-    },
-    compaction: {
-      threshold: 100_000,
-      recentWindowTokens: 20_000,
-      summaryMaxOutputTokens: 4_000,
-      ...compaction,
-    },
-    continuationToken: "test",
-    sessionId: "test",
-    history: [...history],
-  });
+): HarnessSession => ({
+  agent: {
+    system: "Reply once.",
+    tools: [],
+    modelReference: { id: "iva/step-model" },
+  },
+  compaction: {
+    threshold: 100_000,
+    recentWindowTokens: 20_000,
+    summaryMaxOutputTokens: 4_000,
+    ...compaction,
+  },
+  continuationToken: "test",
+  sessionId: "test",
+  history: [...history],
+});
 
 test("compactOnly ставит пометку и ждёт: без вызова модели и без усечения истории", async () => {
   const events: string[] = [];
@@ -240,7 +244,11 @@ test("отклонённый пересказ: история цела, повт
       { message: "hi again" },
     ),
   );
-  assert.equal(summaryCalls(), 1, "вход не вырос за записанный размер — повтора нет");
+  assert.equal(
+    summaryCalls(),
+    1,
+    "вход не вырос за записанный размер — повтора нет",
+  );
   assert.equal(gated.session.compaction.failedAttemptInputTokens, 10_000_000);
 
   // Рост за записанный размер — попытка снова разрешена.

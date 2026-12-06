@@ -537,8 +537,11 @@ test("grep переводит ведущий PCRE-флаг (?i)/(?im) в фла�
       ),
     ),
   );
-  assert.equal(found.error, undefined);
-  assert.ok(found.count >= 1, `expected case-insensitive matches, got ${found.count}`);
+  assert.equal("error" in found ? found.error : undefined, undefined);
+  assert.ok(
+    found.count >= 1,
+    `expected case-insensitive matches, got ${found.count}`,
+  );
   const exact = await fromSymlinkedVault(async () =>
     settled(
       await grepTool.execute(

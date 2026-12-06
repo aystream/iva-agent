@@ -288,12 +288,19 @@ await test(`validateCopyTextButtons: любая оставшаяся copy_text �
   t.mock.method(console, "error", () => {});
   fc.assert(
     fc.property(
-      fc.string({ unit: fc.constantFrom(..."ab12_ "), minLength: 0, maxLength: 320 }),
+      fc.string({
+        unit: fc.constantFrom(..."ab12_ "),
+        minLength: 0,
+        maxLength: 320,
+      }),
       (text) => {
         const md = `<tg-button-row><tg-button type="copy_text" text="${text}">Copy</tg-button></tg-button-row>`;
         const out = validateCopyTextButtons(md);
-        const kept = out.includes("type=\"copy_text\"");
-        assert.equal(kept, text.length >= 1 && text.length <= BUTTON_COPY_TEXT_MAX_CHARS);
+        const kept = out.includes('type="copy_text"');
+        assert.equal(
+          kept,
+          text.length >= 1 && text.length <= BUTTON_COPY_TEXT_MAX_CHARS,
+        );
       },
     ),
     { seed: SEED, numRuns: 300 },

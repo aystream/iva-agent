@@ -2579,9 +2579,8 @@ await test("custom без CUSTOM_REASONING не подмешивает lowReason
   process.env.CUSTOM_MODEL = "my-model";
   delete process.env.CUSTOM_REASONING;
   try {
-    const custom = (await import(
-      "./provider.ts?provider=custom-low-check"
-    )) as ProviderModule;
+    const specifier = "./provider.ts?provider=custom-low-check";
+    const custom = (await import(specifier)) as ProviderModule;
     assert.equal(custom.lowReasoningProviderOptions, undefined);
   } finally {
     for (const [key, value] of Object.entries(saved)) {

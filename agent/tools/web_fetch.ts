@@ -48,7 +48,11 @@ function formatFetchError(error: unknown): string {
     typeof error === "object" && error !== null && "cause" in error
       ? (error as { cause?: unknown }).cause
       : undefined;
-  for (let depth = 0; depth < 4 && current != null && !seen.has(current); depth++) {
+  for (
+    let depth = 0;
+    depth < 4 && current != null && !seen.has(current);
+    depth++
+  ) {
     seen.add(current);
     if (typeof current !== "object") break;
     const record = current as {

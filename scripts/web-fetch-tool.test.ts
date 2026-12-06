@@ -440,7 +440,7 @@ test("fetch failed сохраняет cause.code в error и в логе для 
   const failure = new TypeError("fetch failed", { cause: networkCause });
   const { value, logs } = await withCapturedErrors(async () =>
     withFrameworkExecute(
-      (() => Promise.reject(failure)) as unknown as typeof webFetch.execute,
+      () => Promise.reject(failure),
       async () =>
         (await webFetchTool.execute(
           { url: "https://example.com/slow" },
