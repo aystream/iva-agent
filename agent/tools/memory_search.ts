@@ -662,7 +662,7 @@ export interface LocalMemoryAnswer {
   engine?: string;
   hits: LocalMemoryHit[];
   note?: string;
-  ok?: false;
+  ok?: boolean;
   error?: string;
 }
 
