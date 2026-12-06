@@ -23,6 +23,7 @@ import type {
 } from "#channel/types.js";
 import { DEFAULT_TURN_POLICY } from "#channel/types.js";
 import { isReservedSessionCommandToken } from "#execution/session-command-token.js";
+import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import type { RunMode } from "#shared/run-mode.js";
 
 interface BaseChannelAddressDeliveryOptions {
@@ -89,15 +90,19 @@ export function createChannelAddress<TState = undefined>(input: {
           ? createChannelDeliveryMetadata(metadata as ChannelDeliverySource)
           : undefined;
       const payload = normalizeSendInput(sendInput);
+      const clientContext = readClientContext(options) ?? readClientContext(sendInput);
       const caller = sessionCallbackToTurnCaller(options.callback);
       const commandWithoutCaller = {
         auth: options.auth,
         delivery,
         kind: "send" as const,
-        payload: {
-          ...payload,
-          message: serializeUrlFilePartsInMessage(payload.message),
-        },
+        payload: attachClientContext(
+          {
+            ...payload,
+            message: serializeUrlFilePartsInMessage(payload.message),
+          },
+          clientContext,
+        ),
         requestId: metadata.requestId,
         turnPolicy:
           payload.message === undefined
@@ -148,11 +153,14 @@ export function createChannelAddress<TState = undefined>(input: {
         continuationToken: namespacedToken,
         delivery,
         initiatorAuth: options.initiatorAuth,
-        input: {
-          context: payload.context,
-          message: serializeUrlFilePartsInMessage(payload.message) ?? "",
-          outputSchema: payload.outputSchema,
-        },
+        input: attachClientContext(
+          {
+            context: payload.context,
+            message: serializeUrlFilePartsInMessage(payload.message) ?? "",
+            outputSchema: payload.outputSchema,
+          },
+          clientContext,
+        ),
         mode: options.mode ?? "conversation",
         requestId: metadata.requestId,
         title: options.title,

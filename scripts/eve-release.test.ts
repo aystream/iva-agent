@@ -23,12 +23,12 @@ const TAG = "eve-" + VERSION;
 const GIT = execFileSync("sh", ["-c", "command -v git"], {
   encoding: "utf8",
 }).trim();
-const CREATE = [
+const createArgs = (repo: string) => [
   "release",
   "create",
   TAG,
   "--repo",
-  "smixs/iva-agent",
+  repo,
   "--verify-tag",
   "--latest=false",
   "--title",
@@ -80,7 +80,7 @@ if (tool === 'npm') {
 }
 `;
 type Call = { tool: string; step: string; args: string[] };
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, repo?: string) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "eve-publish-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ["scripts/lib", "eve", "out/input/package", "tools"])
@@ -135,7 +135,12 @@ async function fixture(t: TestContext) {
     );
   };
   commit();
-  execFileSync("bash", ["scripts/eve-release.sh", "out"], { cwd: root });
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete baseEnv.EVE_RELEASE_REPO;
+  execFileSync("bash", ["scripts/eve-release.sh", "out"], {
+    cwd: root,
+    env: repo ? { ...baseEnv, EVE_RELEASE_REPO: repo } : baseEnv,
+  });
   commit();
   for (const tool of ["git", "gh", "curl", "npm"]) {
     writeFileSync(path.join(root, "tools", tool), TOOL);
@@ -150,13 +155,14 @@ async function fixture(t: TestContext) {
   const log = path.join(root, "calls.log"),
     state = path.join(root, "out/release"),
     asset = path.join(root, "out/published.tgz");
-  const run = (failure = "none") => {
+  const run = (failure = "none", extraEnv: NodeJS.ProcessEnv = {}) => {
     writeFileSync(log, "");
     return spawnSync("bash", ["scripts/eve-release.sh", "--publish", "out"], {
       cwd: root,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...baseEnv,
+        ...extraEnv,
         PATH: path.join(root, "tools") + ":" + (process.env.PATH ?? ""),
         EVE_TEST_LOG: log,
         EVE_TEST_GIT: GIT,
@@ -175,9 +181,13 @@ async function fixture(t: TestContext) {
   const clean = () => assert.equal(git("status", "--porcelain"), "");
   return { root, archive, state, asset, git, commit, json, run, calls, clean };
 }
-function assertArguments(calls: Call[], archive: string) {
+function assertArguments(
+  calls: Call[],
+  archive: string,
+  repo = "smixs/iva-agent",
+) {
   for (const call of calls) {
-    if (call.step === "create") assert.deepEqual(call.args, CREATE);
+    if (call.step === "create") assert.deepEqual(call.args, createArgs(repo));
     if (call.step === "upload")
       assert.deepEqual(call.args, [
         "release",
@@ -185,7 +195,7 @@ function assertArguments(calls: Call[], archive: string) {
         TAG,
         archive,
         "--repo",
-        "smixs/iva-agent",
+        repo,
       ]);
     if (call.step === "push")
       assert.deepEqual(call.args, ["push", "origin", "refs/tags/" + TAG]);
@@ -319,3 +329,29 @@ for (const condition of [
     f.clean();
   });
 }
+
+test("fork release reads repo from eve.lock.json and rejects mismatched origin", async (t) => {
+  const forkRepo = "aystream/iva-agent";
+  const f = await fixture(t, forkRepo);
+  const lock = JSON.parse(
+    readFileSync(path.join(f.root, "eve.lock.json"), "utf8"),
+  ) as { repo?: string };
+  assert.equal(lock.repo, forkRepo);
+
+  // Несовпадающий origin отклоняется до пуша тега.
+  f.git("remote", "add", "origin", "https://github.com/smixs/iva-agent.git");
+  const mismatch = f.run();
+  assert.notEqual(mismatch.status, 0, mismatch.stdout + mismatch.stderr);
+  assert.match(
+    mismatch.stdout + mismatch.stderr,
+    /origin \(smixs\/iva-agent\) does not match release repo \(aystream\/iva-agent\)/u,
+  );
+  assert.equal(f.calls().length, 0, "при конфликте origin тег не пушится");
+
+  // Совпадающий origin проходит без передачи EVE_RELEASE_REPO — берёт repo из eve.lock.json.
+  f.git("remote", "set-url", "origin", `https://github.com/${forkRepo}.git`);
+  const ok = f.run();
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assertArguments(f.calls(), f.archive, forkRepo);
+  f.clean();
+});

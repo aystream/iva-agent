@@ -3425,12 +3425,18 @@ async function maybeCompact(input: {
     }) ?? promptMessages;
   const manualRequested = session.compaction.manualRequested === true;
   const inputTokenCount = getInputTokenCount(projectedPromptMessages, session.compaction);
-  // A rejected summary earns no retry until the input grows past the recorded
-  // size; a manual request bypasses the gate because the owner asked directly.
+  // A rejected summary earns no retry until the input grows meaningfully (at
+  // least +10%) past the recorded size; a manual request bypasses the gate
+  // because the owner asked directly.
+  const failedAt = session.compaction.failedAttemptInputTokens;
+  const retryThreshold =
+    failedAt === undefined
+      ? undefined
+      : Math.max(failedAt + 1, Math.ceil(failedAt * 1.1));
   const gatedOut =
     !manualRequested &&
-    session.compaction.failedAttemptInputTokens !== undefined &&
-    inputTokenCount <= session.compaction.failedAttemptInputTokens;
+    retryThreshold !== undefined &&
+    inputTokenCount < retryThreshold;
   const needsSummary =
     (manualRequested || shouldCompact(projectedPromptMessages, session.compaction)) &&
     !gatedOut;
@@ -3478,6 +3484,7 @@ async function maybeCompact(input: {
       messages: canonical.ordinary,
       state: session.state,
     }) ?? canonical.ordinary;
+  let rejectionReason: string | undefined;
   const compactedOrdinary = needsSummary
     ? await compactMessages(
         [...ordinary],
@@ -3487,17 +3494,28 @@ async function maybeCompact(input: {
         input.telemetry,
         buildGatewayAttributionHeaders(compaction.model, input.runtimeIdentity),
         input.abortSignal,
+        (reason) => {
+          rejectionReason = reason;
+        },
       )
     : [...ordinary];
   messages = [...canonical.memory, ...(compactedOrdinary ?? ordinary)];
 
   if (needsSummary) {
     // The mark is spent either way. A rejected summary leaves the history and
-    // records the input size; the next automatic attempt waits for growth.
+    // records the input size; the next automatic attempt waits for >=10% growth.
     const nextCompaction = { ...session.compaction };
     delete nextCompaction.manualRequested;
     if (compactedOrdinary === null) {
       nextCompaction.failedAttemptInputTokens = inputTokenCount;
+      log.warn("compaction.rejected", {
+        inputTokenCount,
+        manualRequested,
+        modelId: formatLanguageModelGatewayId(compaction.model),
+        reason: rejectionReason ?? "unknown",
+        sessionId: session.sessionId,
+        turnId: emissionState.turnId,
+      });
     } else {
       delete nextCompaction.failedAttemptInputTokens;
     }

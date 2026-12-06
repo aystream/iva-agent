@@ -174,6 +174,12 @@ function toolResultCapHeuristic(input: CompactionHeuristicInput): CompactionHeur
  * caller then keeps the history unchanged and gates the next attempt on
  * input growth.
  */
+export type CompactionRejectionReason =
+  | "blank"
+  | "length"
+  | "not-shorter"
+  | "tail-budget";
+
 export async function compactMessages(
   messages: ModelMessage[],
   model: LanguageModel,
@@ -182,6 +188,7 @@ export async function compactMessages(
   telemetry?: TelemetryOptions,
   headers?: Record<string, string>,
   abortSignal?: AbortSignal,
+  onRejected?: (reason: CompactionRejectionReason) => void,
 ): Promise<ModelMessage[] | null> {
   const { conversation, previousCheckpoint } = extractPreviousCheckpoint(messages);
   const recent = selectRecentWindow(conversation, config);
@@ -227,7 +234,12 @@ export async function compactMessages(
   // `summaryMaxOutputTokens` on reasoning or emits empty text, keep the history
   // intact rather than replacing it with an empty or cut-off checkpoint.
   const summaryText = result.text.trim();
-  if (summaryText.length === 0 || result.finishReason === "length") {
+  if (summaryText.length === 0) {
+    onRejected?.("blank");
+    return null;
+  }
+  if (result.finishReason === "length") {
+    onRejected?.("length");
     return null;
   }
 
@@ -239,6 +251,7 @@ export async function compactMessages(
   // A summary that is not shorter than the region it replaces buys nothing:
   // keep the history and let the caller wait for the input to grow.
   if (estimateTokens(summaryHead) >= estimateTokens(older)) {
+    onRejected?.("not-shorter");
     return null;
   }
 
@@ -261,6 +274,7 @@ export async function compactMessages(
     }
 
     if (kept.length === 0 || isRealUserMessage(kept[0])) {
+      onRejected?.("tail-budget");
       return null;
     }
     kept = kept.slice(1);
@@ -289,12 +303,23 @@ function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
       if (part.type !== "tool-result") {
         return part;
       }
+      // Idempotency: a tool result already capped by eve must not be wrapped
+      // or re-escaped on subsequent compaction passes.
+      if (
+        part.output.type === "text" &&
+        part.output.value.startsWith(CAPPED_RESULT_ANNOTATION) &&
+        part.output.value.length <=
+          CAPPED_RESULT_ANNOTATION.length + 2 + TRANSCRIPT_PAYLOAD_LIMIT
+      ) {
+        return part;
+      }
       // File parts of a content output reduce to their text stubs before the
       // size check: serializing raw payloads into a prefix cap would keep
       // bytes the model cannot read while cutting the text it can.
       const output = stubContentOutputFileParts(part.output) as typeof part.output;
-      const serialized = JSON.stringify(output) ?? "";
-      if (serialized.length <= TRANSCRIPT_PAYLOAD_LIMIT) {
+      const payloadText =
+        output.type === "text" ? output.value : (JSON.stringify(output) ?? "");
+      if (payloadText.length <= TRANSCRIPT_PAYLOAD_LIMIT) {
         if (output === part.output) {
           return part;
         }
@@ -307,7 +332,7 @@ function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
         ...part,
         output: {
           type: "text" as const,
-          value: `${CAPPED_RESULT_ANNOTATION}\n\n${clipHeadTail(serialized, TRANSCRIPT_PAYLOAD_LIMIT)}`,
+          value: `${CAPPED_RESULT_ANNOTATION}\n\n${clipHeadTail(payloadText, TRANSCRIPT_PAYLOAD_LIMIT)}`,
         },
       };
     });

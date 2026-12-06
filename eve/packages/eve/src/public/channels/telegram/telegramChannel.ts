@@ -16,6 +16,7 @@ import type {
 import type { SessionContext } from "#public/definitions/callback-context.js";
 import type { ChannelContinuationOps } from "#public/definitions/channel.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
+import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { UnstampedMessageStreamEvent } from "#protocol/message.js";
 import {
@@ -142,6 +143,8 @@ export interface TelegramReceiveTarget {
 export type TelegramInboundResult = {
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
+  /** Turn-only context sent to the model without persisting to durable session history. */
+  readonly ephemeralContext?: readonly string[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
 } | null;
@@ -639,6 +642,11 @@ async function dispatchMessage(input: {
     username: input.message.from?.username,
   });
   const channelContext = result.context ?? [];
+  const ephemeralContext = result.ephemeralContext?.filter((entry) => entry.length > 0);
+  const clientContext =
+    ephemeralContext !== undefined && ephemeralContext.length > 0
+      ? ephemeralContext
+      : undefined;
 
   const replyText = input.message.text || input.message.caption;
   const replyInputResponses =
@@ -655,17 +663,29 @@ async function dispatchMessage(input: {
   try {
     const source = input.from(telegramContinuationTokenFromState(state));
     if (replyInputResponses === undefined) {
-      await source.send(turnMessage, {
-        auth: result.auth,
-        context: [contextBlock, ...channelContext],
-        state,
-        title: result.title,
-      });
+      await source.send(
+        turnMessage,
+        attachClientContext(
+          {
+            auth: result.auth,
+            context: [contextBlock, ...channelContext],
+            state,
+            title: result.title,
+          },
+          clientContext,
+        ),
+      );
     } else {
-      await source.respond(replyInputResponses, {
-        auth: result.auth,
-        context: [contextBlock, ...channelContext],
-      });
+      await source.respond(
+        replyInputResponses,
+        attachClientContext(
+          {
+            auth: result.auth,
+            context: [contextBlock, ...channelContext],
+          },
+          clientContext,
+        ),
+      );
     }
   } catch (error) {
     log.error("message delivery failed", { error });
@@ -753,11 +773,18 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
     const responses = payload.inputResponses ?? [];
     if (responses.some(isTelegramSyntheticResponse)) {
       const resolved = resolveTelegramInputResponses(ctx.state, responses);
+      const clientContext = readClientContext(payload);
       if (resolved.length > 0) {
-        return { inputResponses: resolved, context: payload.context };
+        return attachClientContext(
+          { inputResponses: resolved, context: payload.context },
+          clientContext,
+        );
       }
       if (payload.message !== undefined) {
-        return { message: payload.message, context: payload.context };
+        return attachClientContext(
+          { message: payload.message, context: payload.context },
+          clientContext,
+        );
       }
       return undefined;
     }
