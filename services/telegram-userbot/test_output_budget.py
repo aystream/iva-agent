@@ -152,7 +152,9 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
         fake_names = [
             "list_messages",
             "list_chats",
+            "list_folders",
             "list_topics",
+            "get_message_link",
             "search_contacts",
             "forward_messages",
             "edit_message",
@@ -174,7 +176,9 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
             {
                 "list_messages",
                 "list_chats",
+                "list_folders",
                 "list_topics",
+                "get_message_link",
                 "search_contacts",
                 "forward_messages",
                 "edit_message",
