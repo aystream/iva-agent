@@ -1,4 +1,5 @@
 """Unit tests for telegram-userbot output capping and core tool profile."""
+import asyncio
 import os
 import stat
 import tempfile
@@ -10,10 +11,12 @@ from unittest.mock import patch
 from serve import CORE_EXPOSED_TOOLS, _prune_to_core_tools
 from tool_contracts import (
     DEFAULT_MAX_OUTPUT_CHARS,
+    DEFAULT_TOOL_TIMEOUT_SECONDS,
     MAX_SPILL_FILES,
     cap_tool_output,
     install_tool_contracts,
     resolve_max_output_chars,
+    resolve_tool_timeout_seconds,
 )
 
 
@@ -188,6 +191,81 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(remaining.issubset(CORE_EXPOSED_TOOLS))
         self.assertNotIn("get_dialogs_json", CORE_EXPOSED_TOOLS)
+
+    def test_resolve_tool_timeout_seconds(self) -> None:
+        self.assertEqual(resolve_tool_timeout_seconds(30), 30.0)
+        prev = os.environ.get("TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS")
+        try:
+            os.environ["TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS"] = "45"
+            self.assertEqual(resolve_tool_timeout_seconds(), 45.0)
+            os.environ["TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS"] = "0"
+            self.assertEqual(resolve_tool_timeout_seconds(), 0.0)
+            os.environ["TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS"] = "not-a-number"
+            self.assertEqual(resolve_tool_timeout_seconds(), DEFAULT_TOOL_TIMEOUT_SECONDS)
+        finally:
+            if prev is None:
+                os.environ.pop("TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS", None)
+            else:
+                os.environ["TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS"] = prev
+
+    def test_tool_timeout_raises_clear_error_and_logs(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        async def stalled_tool() -> str:
+            await asyncio.sleep(0.5)
+            return "never"
+
+        async def slow_tool() -> str:
+            await asyncio.sleep(0.03)
+            return "ok"
+
+        mcp = _FakeMcp(
+            [
+                SimpleNamespace(
+                    name="list_messages",
+                    title=None,
+                    description="List messages",
+                    inputSchema={"properties": {}, "required": []},
+                    annotations=None,
+                    icons=None,
+                    meta=None,
+                    outputSchema=None,
+                ),
+                SimpleNamespace(
+                    name="get_history",
+                    title=None,
+                    description="Get history",
+                    inputSchema={"properties": {}, "required": []},
+                    annotations=None,
+                    icons=None,
+                    meta=None,
+                    outputSchema=None,
+                ),
+            ]
+        )
+
+        async def run() -> tuple[str, str]:
+            await install_tool_contracts(
+                mcp,
+                {"list_messages": stalled_tool, "get_history": slow_tool},
+                lambda _account: None,
+                tool_timeout_seconds=0.12,
+                slow_log_seconds=0.015,
+            )
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                with self.assertRaises(TimeoutError) as ctx:
+                    await mcp._fns["list_messages"]()
+                ok_res = await mcp._fns["get_history"]()
+            return f"{ctx.exception}\n{ok_res}", buf.getvalue()
+
+        msg, err_log = asyncio.run(run())
+        self.assertIn("list_messages", msg)
+        self.assertIn("timed out", msg)
+        self.assertIn("ok", msg)
+        self.assertIn("tool list_messages timed out", err_log)
+        self.assertIn("slow tool get_history finished", err_log)
 
 
 if __name__ == "__main__":

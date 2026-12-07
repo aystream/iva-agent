@@ -60,16 +60,18 @@ if (publish === 'true') {
 console.log(`Archive: ${archive}\nURL: ${url}\nIntegrity: ${integrity}`);
 JS
 if [[ "$publish" == true ]]; then
-  if origin_url="$(git remote get-url origin 2>/dev/null)"; then
-    origin_repo="$(node -e 'const u=process.argv[1].replace(/\/+$/,"");const m=/github\.com[:\/]([^\/]+\/[^\/]+?)(?:\.git)?$/i.exec(u);if(m)process.stdout.write(m[1].toLowerCase());' "$origin_url")"
-    if [[ -z "$origin_repo" ]]; then
-      echo "Cannot parse GitHub owner/repo from origin URL ($origin_url)." >&2
-      exit 1
-    fi
-    if [[ "$origin_repo" != "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ]]; then
-      echo "origin ($origin_repo) does not match release repo ($repo)." >&2
-      exit 1
-    fi
+  if ! origin_url="$(git remote get-url origin 2>/dev/null)" || [[ -z "$origin_url" ]]; then
+    echo "Git remote 'origin' is not configured; refusing to publish to $repo." >&2
+    exit 1
+  fi
+  origin_repo="$(node -e 'const u=process.argv[1].replace(/\/+$/,"");const m=/github\.com[:\/]([^\/]+\/[^\/]+?)(?:\.git)?$/i.exec(u);if(m)process.stdout.write(m[1].toLowerCase());' "$origin_url")"
+  if [[ -z "$origin_repo" ]]; then
+    echo "Cannot parse GitHub owner/repo from origin URL ($origin_url)." >&2
+    exit 1
+  fi
+  if [[ "$origin_repo" != "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ]]; then
+    echo "origin ($origin_repo) does not match release repo ($repo)." >&2
+    exit 1
   fi
   commit="$(git rev-parse --verify HEAD)"
   for file in package.json package-lock.json eve.lock.json; do git cat-file -e "$commit:$file"; done

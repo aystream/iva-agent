@@ -696,6 +696,45 @@ export function traceInboundGate(
 }
 
 /**
+ * Шов авто-памяти (ephemeralContext): фиксирует факт срабатывания, число карточек,
+ * пути и метрики релевантности без снипетов и текста карточек.
+ */
+export function traceAutoMemory(meta: {
+  readonly status: "injected" | "empty" | "timeout" | "error";
+  readonly elapsedMs: number;
+  readonly hits: readonly {
+    readonly file: string;
+    readonly coverage?: number;
+    readonly minMatchedDf?: number;
+    readonly titleMatch?: boolean;
+  }[];
+}): void {
+  emitInScope((scope) => ({
+    kind: "memory",
+    name: "auto-memory",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data: {
+      status: meta.status,
+      elapsedMs: Math.max(0, Math.round(meta.elapsedMs)),
+      hitCount: meta.hits.length,
+      files: meta.hits.map((hit) => hit.file),
+      hits: meta.hits.map((hit) => ({
+        file: hit.file,
+        ...(hit.coverage !== undefined
+          ? { coverage: Number(hit.coverage.toFixed(3)) }
+          : {}),
+        ...(hit.minMatchedDf !== undefined
+          ? { minMatchedDf: hit.minMatchedDf }
+          : {}),
+        ...(hit.titleMatch !== undefined ? { titleMatch: hit.titleMatch } : {}),
+      })),
+    },
+  }));
+}
+
+/**
  * Состав контекста хода: сколько байт памяти уехало в системный промпт.
  *
  * ПРИБЛИЖЕНИЕ, и это важно знать читателю. CORE, PERSONA и время инжектят динамические

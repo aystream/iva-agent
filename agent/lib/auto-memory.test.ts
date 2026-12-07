@@ -1,7 +1,13 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node test registrations. */
 import "../../scripts/lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +18,7 @@ const {
   formatAutoMemoryBlock,
   isAutoMemoryEnabled,
 } = await import("./auto-memory.ts");
+const { traceDay, traceFilePath, traceWithScope } = await import("./trace.ts");
 
 test("extractAutoMemoryQuery: пропускает приветствия, команды и короткие реплики", () => {
   for (const skip of [
@@ -320,4 +327,77 @@ test("autoMemoryContext ограничивает время поиска по ti
       }),
   });
   assert.equal(result, null);
+});
+
+test("autoMemoryContext пишет событие memory/auto-memory в Trace без снипетов", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-auto-memory-trace-"));
+  const prevDataDir = process.env.ASSISTANT_DATA_DIR;
+  const prevTz = process.env.ASSISTANT_TIMEZONE;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  process.env.ASSISTANT_TIMEZONE = "UTC";
+  t.after(() => {
+    if (prevDataDir === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevDataDir;
+    if (prevTz === undefined) delete process.env.ASSISTANT_TIMEZONE;
+    else process.env.ASSISTANT_TIMEZONE = prevTz;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const secretSnippet = "СЕКРЕТНЫЙ_СНИПЕТ_НЕ_В_ТРЕЙС";
+  const block = await traceWithScope(
+    { turn: "tg:1:42", source: "telegram" },
+    () =>
+      autoMemoryContext("Проверь настройки GigaAM", {
+        search: () =>
+          Promise.resolve({
+            hits: [
+              {
+                file: "cards/projects/gigaam.md",
+                score: 0.025,
+                status: "active",
+                confidence: "EXTRACTED",
+                snippet: secretSnippet,
+                coverage: 0.75,
+                matchedTokens: 2,
+                queryTokens: 2,
+                titleMatch: true,
+                minMatchedDf: 1,
+                minTitleMatchDf: 1,
+                totalDocs: 25,
+              },
+            ],
+          }),
+      }),
+  );
+  assert.ok(block !== null);
+
+  const tracePath = traceFilePath(traceDay(new Date(), "UTC"), dir);
+  const raw = readFileSync(tracePath, "utf8");
+  assert.equal(
+    raw.includes(secretSnippet),
+    false,
+    "снипет карточки не попадает в Trace",
+  );
+  const lines = raw
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const ev = lines.find(
+    (row) => row.kind === "memory" && row.name === "auto-memory",
+  );
+  assert.ok(ev, "событие memory/auto-memory записано");
+  assert.equal(ev.turn, "tg:1:42");
+  const data = ev.data as Record<string, unknown>;
+  assert.equal(data.status, "injected");
+  assert.equal(data.hitCount, 1);
+  assert.deepEqual(data.files, ["cards/projects/gigaam.md"]);
+  assert.equal(typeof data.elapsedMs, "number");
+  assert.deepEqual(data.hits, [
+    {
+      file: "cards/projects/gigaam.md",
+      coverage: 0.75,
+      minMatchedDf: 1,
+      titleMatch: true,
+    },
+  ]);
 });

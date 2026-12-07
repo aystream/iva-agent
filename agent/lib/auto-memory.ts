@@ -5,6 +5,7 @@
 import { searchMemoryLocal } from "../tools/memory_search.ts";
 import { resolveLang } from "./i18n.ts";
 import { hasInboundAttackSignal, sanitizeInbound } from "./security-gate.ts";
+import { traceAutoMemory } from "./trace.ts";
 
 export const AUTO_MEMORY_MAX_HITS = 3;
 export const AUTO_MEMORY_MIN_COVERAGE = 0.5;
@@ -185,10 +186,16 @@ function sanitizeInlineField(value: string, maxLen: number): string {
     .trim();
 }
 
+export function selectAutoMemoryHits(
+  hits: readonly AutoMemoryHit[],
+): AutoMemoryHit[] {
+  return hits.filter(isRelevantHit).slice(0, AUTO_MEMORY_MAX_HITS);
+}
+
 export function formatAutoMemoryBlock(
   hits: readonly AutoMemoryHit[],
 ): string | null {
-  const selected = hits.filter(isRelevantHit).slice(0, AUTO_MEMORY_MAX_HITS);
+  const selected = selectAutoMemoryHits(hits);
   if (selected.length === 0) return null;
 
   const lines = selected.map((hit) => {
@@ -237,6 +244,7 @@ export async function autoMemoryContext(
   const query = extractAutoMemoryQuery(text);
   if (query === null) return null;
   const timeoutMs = options?.timeoutMs ?? AUTO_MEMORY_TIMEOUT_MS;
+  const startedAt = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const search = options?.search ?? searchMemoryLocal;
@@ -250,9 +258,32 @@ export async function autoMemoryContext(
             }),
           ])
         : await searchPromise;
-    if (answer === null) return null;
-    return formatAutoMemoryBlock(answer.hits);
+    const elapsedMs = Date.now() - startedAt;
+    if (answer === null) {
+      traceAutoMemory({ status: "timeout", elapsedMs, hits: [] });
+      return null;
+    }
+    const selected = selectAutoMemoryHits(answer.hits);
+    const block = formatAutoMemoryBlock(selected);
+    traceAutoMemory({
+      status: block ? "injected" : "empty",
+      elapsedMs,
+      hits: selected.map((hit) => ({
+        file: sanitizeInlineField(hit.file, AUTO_MEMORY_MAX_FILE),
+        ...(hit.coverage !== undefined ? { coverage: hit.coverage } : {}),
+        ...(hit.minMatchedDf !== undefined
+          ? { minMatchedDf: hit.minMatchedDf }
+          : {}),
+        ...(hit.titleMatch !== undefined ? { titleMatch: hit.titleMatch } : {}),
+      })),
+    });
+    return block;
   } catch {
+    traceAutoMemory({
+      status: "error",
+      elapsedMs: Date.now() - startedAt,
+      hits: [],
+    });
     return null;
   } finally {
     if (timer !== undefined) clearTimeout(timer);

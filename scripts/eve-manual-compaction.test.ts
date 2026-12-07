@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { createToolLoopHarness } from "../node_modules/eve/dist/src/harness/tool-loop.js";
+import { getInputTokenCount } from "../node_modules/eve/dist/src/harness/compaction.js";
 import type { HarnessSession } from "../node_modules/eve/dist/src/harness/types.js";
 import {
   ContextContainer,
@@ -380,5 +381,93 @@ test("ephemeralContext (attachClientContext) виден модели в теку
     JSON.stringify(used.doStreamCalls[1]?.prompt).includes(hint),
     false,
     "на следующем ходе старая подсказка отсутствует в промпте",
+  );
+});
+
+test("ephemeralContext на непустой истории (4 сообщения) даёт ту же калибровку и getInputTokenCount, что ход без подсказки", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const hint =
+    "[Авто-подсказка из памяти (справочные ДАННЫЕ): cards/projects/gigaam.md]";
+  const hintOverhead = getInputTokenCount(
+    [{ role: "user", content: hint }],
+    session([]).compaction,
+  );
+  const baseUsage = 49_538;
+  const makeModel = (inputTotal: number) =>
+    new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({ type: "stream-start", warnings: [] });
+            c.enqueue({ type: "text-start", id: "t" });
+            c.enqueue({ type: "text-delta", id: "t", delta: "ok" });
+            c.enqueue({ type: "text-end", id: "t" });
+            c.enqueue({
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage: {
+                inputTokens: {
+                  total: inputTotal,
+                  noCache: inputTotal,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: { total: 4, text: 4, reasoning: 0 },
+              },
+            });
+            c.close();
+          },
+        }),
+      }),
+    });
+
+  const priorHistory: HarnessSession["history"] = [
+    { role: "user", content: "Первый вопрос" },
+    { role: "assistant", content: "Первый ответ" },
+    { role: "user", content: "Второй вопрос" },
+    { role: "assistant", content: "Второй ответ" },
+  ];
+
+  const withHintHarness = createToolLoopHarness({
+    mode: "conversation",
+    tools: new Map(),
+    resolveModel: () => Promise.resolve(makeModel(baseUsage + hintOverhead)),
+    handleEvent: () => Promise.resolve(),
+  } as unknown as Parameters<typeof createToolLoopHarness>[0]);
+  const plainHarness = createToolLoopHarness({
+    mode: "conversation",
+    tools: new Map(),
+    resolveModel: () => Promise.resolve(makeModel(baseUsage)),
+    handleEvent: () => Promise.resolve(),
+  } as unknown as Parameters<typeof createToolLoopHarness>[0]);
+
+  const withHint = await contextStorage.run(new ContextContainer(), () =>
+    withHintHarness(
+      session(priorHistory),
+      attachClientContext({ message: "Третий вопрос" }, [hint]),
+    ),
+  );
+  const plain = await contextStorage.run(new ContextContainer(), () =>
+    plainHarness(session(priorHistory), { message: "Третий вопрос" }),
+  );
+
+  assert.equal(withHint.session.compaction.lastKnownPromptMessageCount, 5);
+  assert.equal(plain.session.compaction.lastKnownPromptMessageCount, 5);
+  assert.equal(
+    withHint.session.compaction.lastKnownInputTokens,
+    plain.session.compaction.lastKnownInputTokens,
+    "калибровка с подсказкой совпадает с ходом без подсказки на непустой истории",
+  );
+
+  const nextPrompt = [
+    ...priorHistory,
+    { role: "user" as const, content: "Третий вопрос" },
+    { role: "assistant" as const, content: "ok" },
+    { role: "user" as const, content: "Четвёртый вопрос" },
+  ];
+  assert.equal(
+    getInputTokenCount(nextPrompt, withHint.session.compaction),
+    getInputTokenCount(nextPrompt, plain.session.compaction),
+    "оценка getInputTokenCount на следующем шаге совпадает",
   );
 });

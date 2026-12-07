@@ -1041,3 +1041,58 @@ void test("Telegram input.requested и input.resolved держат pending-со�
   assert.equal(hasTelegramPendingInputRequests(chatKey, sessionId), false);
   assert.equal(getChatStatus(chatKey)?.pendingInputSessionId, undefined);
 });
+
+void test("action.result получает длительность ms, а медленный вызов пишет предупреждение", () => {
+  const [firstResult] = only("action.result");
+  assert.equal(
+    typeof (firstResult.data as Record<string, unknown>).ms,
+    "number",
+    "action.result содержит вычисленную длительность ms",
+  );
+
+  let clock = 10_000;
+  const warnings: string[] = [];
+  const tracker = traceHookModule.createActionTimingTracker({
+    now: () => clock,
+    slowThresholdMs: 15_000,
+    warn: (line) => warnings.push(line),
+  });
+  tracker.recordRequested("sess-slow", [
+    { kind: "tool-call", callId: "call_fast", toolName: "read_file" },
+    {
+      kind: "tool-call",
+      callId: "call_slow",
+      toolName: "telegram-userbot__list_messages",
+    },
+  ]);
+  clock = 10_250;
+  assert.equal(
+    tracker.consumeDuration("sess-slow", "call_fast", "read_file"),
+    250,
+  );
+  assert.equal(warnings.length, 0);
+
+  clock = 26_500;
+  assert.equal(
+    tracker.consumeDuration(
+      "sess-slow",
+      "call_slow",
+      "telegram-userbot__list_messages",
+    ),
+    16_500,
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(
+    warnings[0] ?? "",
+    /slow action telegram-userbot__list_messages took 16500ms/,
+  );
+  assert.equal(
+    tracker.consumeDuration(
+      "sess-slow",
+      "call_slow",
+      "telegram-userbot__list_messages",
+    ),
+    undefined,
+    "повторное чтение callId возвращает undefined",
+  );
+});

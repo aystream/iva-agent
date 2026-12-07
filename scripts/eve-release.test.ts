@@ -121,6 +121,8 @@ async function fixture(t: TestContext, repo?: string) {
   const git = (...args: string[]) =>
     execFileSync(GIT, args, { cwd: root, encoding: "utf8" });
   git("init", "--quiet");
+  const expectedRepo = repo ?? "smixs/iva-agent";
+  git("remote", "add", "origin", `https://github.com/${expectedRepo}.git`);
   const commit = () => {
     git("add", ".");
     git(
@@ -337,6 +339,20 @@ test("fork release reads repo from eve.lock.json and rejects mismatched origin",
     readFileSync(path.join(f.root, "eve.lock.json"), "utf8"),
   ) as { repo?: string };
   assert.equal(lock.repo, forkRepo);
+
+  // Отсутствующий origin также отклоняется до пуша тега.
+  f.git("remote", "remove", "origin");
+  const missingOrigin = f.run();
+  assert.notEqual(
+    missingOrigin.status,
+    0,
+    missingOrigin.stdout + missingOrigin.stderr,
+  );
+  assert.match(
+    missingOrigin.stdout + missingOrigin.stderr,
+    /Git remote 'origin' is not configured/u,
+  );
+  assert.equal(f.calls().length, 0, "без origin тег не пушится");
 
   // Несовпадающий origin отклоняется до пуша тега.
   f.git("remote", "add", "origin", "https://github.com/smixs/iva-agent.git");

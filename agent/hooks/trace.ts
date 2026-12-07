@@ -238,8 +238,69 @@ export function createTelegramPendingInputObserver({
   };
 }
 
+const MAX_TRACKED_ACTION_CALLS = 256;
+const SLOW_ACTION_WARN_MS = 15_000;
+
+/**
+ * Замер длительности вызовов инструментов: `actions.requested` запоминает момент старта
+ * каждого `callId`, а `action.result` добавляет `ms` в `data` и пишет предупреждение в
+ * журнал сервиса, если вызов шёл дольше порога.
+ */
+export function createActionTimingTracker({
+  now = Date.now,
+  slowThresholdMs = SLOW_ACTION_WARN_MS,
+  warn = console.warn,
+}: {
+  now?: () => number;
+  slowThresholdMs?: number;
+  warn?: (line: string) => void;
+} = {}) {
+  const startedAt = new Map<string, number>();
+
+  const remember = (key: string, at: number) => {
+    startedAt.set(key, at);
+    while (startedAt.size > MAX_TRACKED_ACTION_CALLS) {
+      const oldest = startedAt.keys().next().value;
+      if (oldest === undefined) break;
+      startedAt.delete(oldest);
+    }
+  };
+
+  return {
+    recordRequested(sessionId: string, actions: unknown): void {
+      if (!Array.isArray(actions)) return;
+      const at = now();
+      for (const action of actions) {
+        if (!isRecord(action) || typeof action.callId !== "string") continue;
+        remember(`${sessionId}\u0000${action.callId}`, at);
+      }
+    },
+    consumeDuration(
+      sessionId: string,
+      callId: unknown,
+      toolName: unknown,
+    ): number | undefined {
+      if (typeof callId !== "string" || callId.length === 0) return undefined;
+      const key = `${sessionId}\u0000${callId}`;
+      const start = startedAt.get(key);
+      if (start === undefined) return undefined;
+      startedAt.delete(key);
+      const ms = Math.max(0, Math.round(now() - start));
+      if (slowThresholdMs > 0 && ms >= slowThresholdMs) {
+        const label =
+          typeof toolName === "string" && toolName.length > 0
+            ? toolName
+            : "action";
+        warn(`[trace] slow action ${label} took ${String(ms)}ms`);
+      }
+      return ms;
+    },
+  };
+}
+
 const observeTelegramReplay = createTelegramReplayRetirementObserver();
 const observeTelegramPendingInput = createTelegramPendingInputObserver();
+const trackActionTiming = createActionTimingTracker();
 
 // Одна запрошенная моделью операция: что это и как называется. Аргументы остаются в
 // содержимом целиком — в data едет только имя.
@@ -505,6 +566,19 @@ function record(
   if (DELTA_EVENTS.has(event.type)) return;
   const data = isRecord(event.data) ? event.data : {};
   const projected = project(data);
+  const scopeId = subagent
+    ? `${ctx.session.id}\u0000${subagent.name}\u0000${text(subagent.callId)}`
+    : ctx.session.id;
+  if (event.type === "actions.requested") {
+    trackActionTiming.recordRequested(scopeId, data.actions);
+  } else if (event.type === "action.result") {
+    const ms = trackActionTiming.consumeDuration(
+      scopeId,
+      projected.data.callId,
+      projected.data.toolName ?? projected.data.name,
+    );
+    if (ms !== undefined) projected.data.ms = ms;
+  }
   appendTrace({
     kind: "eve",
     name: event.type,

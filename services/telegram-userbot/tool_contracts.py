@@ -11,10 +11,12 @@ only in the fields they belong to: "null" text in an optional field, an account
 label invented for a one-session proxy, a public t.me link in an id field
 (issues 248 and 281). Message text and search queries keep their links.
 """
+import asyncio
 import inspect
 import os
 import re
 import secrets
+import sys
 import tempfile
 import time
 from functools import wraps
@@ -24,6 +26,8 @@ from pathlib import Path
 # Keeps one noisy chat pull from flooding the model context window while saving
 # the full payload to a private file the model can inspect with read_file/grep.
 DEFAULT_MAX_OUTPUT_CHARS = 16_000
+DEFAULT_TOOL_TIMEOUT_SECONDS = 90.0
+SLOW_TOOL_LOG_SECONDS = 15.0
 MAX_SPILL_FILES = 50
 SPILL_MAX_AGE_SECONDS = 24 * 60 * 60
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
@@ -54,6 +58,8 @@ async def install_tool_contracts(
     *,
     max_output_chars=None,
     output_dir=None,
+    tool_timeout_seconds=None,
+    slow_log_seconds: float = SLOW_TOOL_LOG_SECONDS,
 ):
     """Keep the same server/client and re-register only exposed Telegram functions.
 
@@ -66,6 +72,7 @@ async def install_tool_contracts(
     accounts = []
     capped = []
     limit = resolve_max_output_chars(max_output_chars)
+    timeout = resolve_tool_timeout_seconds(tool_timeout_seconds)
     if output_dir is not None:
         existing_dir = Path(output_dir)
         if existing_dir.is_dir():
@@ -94,7 +101,7 @@ async def install_tool_contracts(
         ]
         entities = [name for name in signature.parameters if name in ENTITY_FIELDS and name in properties]
         check_account = "account" in signature.parameters and "account" in properties
-        if not optional and not entities and not check_account and limit <= 0:
+        if not optional and not entities and not check_account and limit <= 0 and timeout <= 0:
             continue
         repaired = signature.replace(parameters=[
             parameter.replace(annotation=parameter.annotation | None)
@@ -111,6 +118,8 @@ async def install_tool_contracts(
             tool_name=tool.name,
             max_output_chars=limit,
             output_dir=output_dir,
+            tool_timeout_seconds=timeout,
+            slow_log_seconds=slow_log_seconds,
         )
         mcp.remove_tool(tool.name)
         mcp.add_tool(
@@ -143,6 +152,19 @@ def resolve_max_output_chars(override=None) -> int:
         return int(raw)
     except ValueError:
         return DEFAULT_MAX_OUTPUT_CHARS
+
+
+def resolve_tool_timeout_seconds(override=None) -> float:
+    """Resolve the per-call MCP tool timeout in seconds (<= 0 disables)."""
+    if override is not None:
+        return float(override)
+    raw = (os.getenv("TELEGRAM_USERBOT_TOOL_TIMEOUT_SECONDS") or "").strip()
+    if not raw:
+        return DEFAULT_TOOL_TIMEOUT_SECONDS
+    try:
+        return float(raw)
+    except ValueError:
+        return DEFAULT_TOOL_TIMEOUT_SECONDS
 
 
 def _spill_directory(output_dir: Path | str | None) -> Path | None:
@@ -252,6 +274,8 @@ def _contract_function(
     tool_name: str = "tool",
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
     output_dir=None,
+    tool_timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+    slow_log_seconds: float = SLOW_TOOL_LOG_SECONDS,
 ):
     """Preserve the function's guards, context injection and output conversion."""
     @wraps(fn)
@@ -264,8 +288,32 @@ def _contract_function(
                 kwargs[name] = _entity(kwargs[name])
         if check_account and kwargs.get("account") is not None:
             kwargs["account"] = _known_account(kwargs["account"], account_lookup)
+        started = time.monotonic()
         result = fn(*args, **kwargs)
-        resolved = await result if inspect.isawaitable(result) else result
+        if inspect.isawaitable(result):
+            if tool_timeout_seconds > 0:
+                try:
+                    resolved = await asyncio.wait_for(result, timeout=tool_timeout_seconds)
+                except asyncio.TimeoutError:
+                    elapsed = time.monotonic() - started
+                    print(
+                        f"telegram-userbot: tool {tool_name} timed out after {elapsed:.1f}s",
+                        file=sys.stderr,
+                    )
+                    raise TimeoutError(
+                        f"telegram-userbot tool '{tool_name}' timed out after {elapsed:.1f}s "
+                        "(possible Telegram/network stall). Retry once with a smaller limit or inform the owner."
+                    ) from None
+            else:
+                resolved = await result
+        else:
+            resolved = result
+        elapsed = time.monotonic() - started
+        if slow_log_seconds > 0 and elapsed >= slow_log_seconds:
+            print(
+                f"telegram-userbot: slow tool {tool_name} finished in {elapsed:.1f}s",
+                file=sys.stderr,
+            )
         return cap_tool_output(
             tool_name,
             resolved,
