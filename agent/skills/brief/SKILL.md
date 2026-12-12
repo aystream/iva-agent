@@ -109,12 +109,15 @@ existing overview or action message.
 - The first message is the overview: greeting in one line, up to 5 points that
   need words, one sentence with the focus of the day. Too many tasks — the important ones and
   how many more there are.
-- Whatever the day has as data goes into widgets (the `widgets` skill), not
-  into lines of the overview: the calendar as the day's timeline with Week and
-  Month tabs, the weather as a card, tasks and Reminders as a list, money and a
-  goal's progress as a chart or a ring. The widgets follow the overview, each
-  caption saying the same in words. The overview keeps what needs words: the
-  greeting, who waits and what broke, the focus of the day.
+- When the "Widgets in replies" block is present in this turn, whatever the day
+  has as data goes into widgets (the `widgets` skill), not into lines of the
+  overview: the calendar as the day's timeline with Week and Month tabs, the
+  weather as a card, tasks and Reminders as a list, money and a goal's progress
+  as a chart or a ring. The widgets follow the overview, each caption saying the
+  same in words. When widgets are off or absent in this turn, do NOT load
+  `widgets` and do NOT write `tg-widget` blocks — present weather, tasks, and
+  spending concisely as bullets or a compact Markdown table. The overview keeps
+  what needs words: the greeting, who waits and what broke, the focus of the day.
 - An item already reported in a previous Brief (read its answer in the daily file)
   that still waits for the owner gets one line in the overview with the day of waiting. Leave
   completed items out; do not repeat the earlier item in full.
@@ -164,7 +167,7 @@ read like this): «Активных пять, диспетчер работае�
 6143d9)», «⚠️ Проблема: r-4ba18f… статус доставки пустой». The owner gave it 1
 out of 10.
 
-Good (the overview, then the failure as its own message):
+Good (the overview, then the failure as its own message; `tg-widget` blocks only when "Widgets in replies" is present, otherwise concise bullets or a compact table):
 
     Доброе утро! Сегодня одна поломка и одно срочное дело.
     • Ночная копия рабочей папки не сделалась: на диске кончилось место. Как починить — ниже.

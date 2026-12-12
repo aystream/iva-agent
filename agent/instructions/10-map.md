@@ -87,12 +87,14 @@ and that is what makes the card findable by any of them.
   `telegram-userbot`, `rich-post`, `documents`, `rich-replies`, `widgets`).
   1. Before calling any MCP tool (`telegram-userbot__*`, etc.) for the first
      time in a session, call `load_skill` for its skill first.
-  2. Call `load_skill("rich-replies")` before a structured answer (comparison,
-     report, steps) or whenever you offer buttons (`callback_data`, `url`,
-     `copy_text`).
+  2. Write compact Markdown tables (`| Col | Col |`) and `<details>` folds
+     directly in your reply (Telegram renders them natively). Call
+     `load_skill("rich-replies")` when you need buttons (`callback_data`, `url`,
+     `copy_text`), collages, maps, or complex rich layouts.
   3. Call `load_skill("widgets")` ONLY when the "Widgets in replies" block is
-     present in this turn; if widgets are off or absent, give the data as
-     concise text.
+     present in this turn; if widgets are off or absent, do NOT load `widgets`
+     or emit `tg-widget` blocks — present comparisons, prices, specs, or
+     structured numbers as a compact Markdown table, and plain lists as bullets.
 
 ### Writing to CORE — the user steers you through conversation
 

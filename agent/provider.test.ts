@@ -1074,6 +1074,102 @@ await test("Go: вызов без reasoning_effort остаётся без пр�
   assert.equal(helperLow.reasoning_effort, "low");
 });
 
+await test("Go: opencodeFetch нормализует SSE-чанк с choices: null в choices: [] даже при разрыве чанка посередине UTF-8, но не трогает объекты с error", async () => {
+  const go = await loadOpencodeProvider({}, "sanitize=sse-null-choices");
+  const encoder = new TextEncoder();
+  const payload = [
+    'data: {"id":"","object":"","created":0,"model":"deepseek-v4.1-flash","choices":null}\n\n',
+    'data: {"id":"1","choices":[{"index":0,"delta":{"content":"Привет"}}]}\n\n',
+    'data: {"error":{"message":"upstream"},"choices":null}\n\n',
+    "data: [DONE]\n\n",
+  ].join("");
+  const bytes = encoder.encode(payload);
+  // Режем поток мелкими кусками по 11 байт (разрывая и JSON, и кириллицу)
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 11) {
+        controller.enqueue(bytes.subarray(i, i + 11));
+      }
+      controller.close();
+    },
+  });
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        }),
+      );
+    const res = await go.opencodeFetch(GO_CHAT_URL, {
+      method: "POST",
+      body: JSON.stringify({ model: go.providerConfig.textModel }),
+    });
+    const text = await res.text();
+    assert.match(
+      text,
+      /"model":"deepseek-v4\.1-flash","choices":\[\]/u,
+      "пустой чанк с choices: null должен стать choices: []",
+    );
+    assert.match(
+      text,
+      /"content":"Привет"/u,
+      "обычный UTF-8 чанк не должен биться",
+    );
+    assert.match(
+      text,
+      /"error":\{"message":"upstream"\},"choices":null/u,
+      "объект с полем error остаётся нетронутым",
+    );
+    assert.match(text, /data: \[DONE\]/u);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+await test("Go: opencodeFetch нормализует JSON-ответ с choices: null и пропускает non-2xx без правки", async () => {
+  const go = await loadOpencodeProvider({}, "sanitize=json-null-choices");
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: "",
+            object: "",
+            created: 0,
+            model: "deepseek-v4.1-flash",
+            choices: null,
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const okRes = await go.opencodeFetch(GO_CHAT_URL, { method: "POST" });
+    const parsed = (await okRes.json()) as { choices?: unknown };
+    assert.deepEqual(parsed.choices, []);
+
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response('{"choices":null,"error":{"message":"bad"}}', {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    const errRes = await go.opencodeFetch(GO_CHAT_URL, { method: "POST" });
+    assert.equal(errRes.status, 500);
+    assert.equal(
+      await errRes.text(),
+      '{"choices":null,"error":{"message":"bad"}}',
+    );
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
 await test("Go: при другом уровне тело запроса не меняется", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "high" },

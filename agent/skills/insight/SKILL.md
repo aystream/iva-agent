@@ -17,6 +17,11 @@ For a time change, follow Watch's Settings section and verify with `show` again.
 ## 1. Look
 
 Load `watch` and follow its shared procedure when choosing a candidate.
+Budget your steps: combine independent read-only shell checks (past insights,
+recent summaries, `iva plugin list`, trace lookups) into 1–3 batched `bash`
+calls instead of dozens of tiny sequential reads, and pick your candidate early
+so you have plenty of steps left to build, trial-run on real data, fix bugs, and
+write the Card before the turn ceiling.
 
 Before a new candidate, inspect installed failure-fix Cards once at least 24 hours
 after successful installation. Confirm the plugin and installation time from

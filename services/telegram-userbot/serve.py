@@ -302,6 +302,7 @@ def main() -> None:
             vars(telegram_mcp.tools),
             get_client,
             output_dir=_data_dir() / "userbot-files" / "outputs",
+            require_cap_header=True,
         )
         print(
             f"telegram-userbot: nullable signatures repaired for {len(repaired['nullable'])} tools",

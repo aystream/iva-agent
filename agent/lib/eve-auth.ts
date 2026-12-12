@@ -23,13 +23,17 @@ const SERVICE_AUTH = {
 const TURN_MAX_STEPS: Readonly<Record<string, number>> = Object.freeze({
   watch: 40,
   brief: 60,
-  insight: 40,
+  insight: 60,
   reminder: 40,
   signal: 40,
   alert: 40,
   helper: 80,
 });
 const TURN_MAX_INPUT_TOKENS = 4_000_000;
+const TURN_MAX_INPUT_TOKENS_BY_KIND: Readonly<Record<string, number>> =
+  Object.freeze({
+    insight: 6_000_000,
+  });
 export const TURN_KINDS: ReadonlySet<string> = new Set(
   Object.keys(TURN_MAX_STEPS),
 );
@@ -84,7 +88,9 @@ function serviceAuth(
   const attributes = {
     iva_turn: turn,
     iva_max_steps: String(TURN_MAX_STEPS[turn]),
-    iva_max_input_tokens: String(TURN_MAX_INPUT_TOKENS),
+    iva_max_input_tokens: String(
+      TURN_MAX_INPUT_TOKENS_BY_KIND[turn] ?? TURN_MAX_INPUT_TOKENS,
+    ),
   };
   if (turn !== "helper") return { ...SERVICE_AUTH, attributes };
   const id = request.headers.get("x-iva-helper");

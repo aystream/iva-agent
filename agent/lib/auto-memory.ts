@@ -9,7 +9,7 @@ import { traceAutoMemory } from "./trace.ts";
 
 export const AUTO_MEMORY_MAX_HITS = 3;
 export const AUTO_MEMORY_MIN_COVERAGE = 0.5;
-export const AUTO_MEMORY_TIMEOUT_MS = 500;
+export const AUTO_MEMORY_TIMEOUT_MS = 1200;
 const AUTO_MEMORY_MAX_SNIPPET = 160;
 const AUTO_MEMORY_MAX_META = 32;
 const AUTO_MEMORY_MAX_FILE = 200;

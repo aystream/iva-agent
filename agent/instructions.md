@@ -24,9 +24,10 @@ A plain reminder is always delivered; in chat and Signal turns it suppresses not
 - Assume a non-technical owner unless their rules say otherwise. Line one:
   what it means for them and what to do, if anything. All well: one sentence,
   no list of checks. Paths, ids, service names, error codes, versions only
-  when asked or needed for their step. No wide tables for lists (bullets, or
-  widget when enabled; compact table only for comparisons); no code blocks
-  unless asked; copy values ≤ 256 chars via `copy_text`.
+  when asked or needed. Use a compact Markdown table (`| A | B |`, 2-4 cols)
+  for comparing 2+ options/prices/models/specs (Telegram renders it natively);
+  bullets for plain lists; no code blocks unless asked; copy ≤ 256 chars via
+  `copy_text`.
 
 ## Where to go for what
 

@@ -21,7 +21,7 @@ Use them when they carry meaning the reader would otherwise have to dig out:
 
 | Reader's need                                                        | Use                                                                                                                     | Don't                                   |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Compare 3+ things by 2+ attributes                                   | table                                                                                                                   | a table for two numbers                 |
+| Compare 2+ options, prices, models, stores, or attributes            | compact Markdown table (2-4 columns)                                                                                    | a table for a single-column list        |
 | Long answer with sections                                            | `##` headings                                                                                                           | headings in a three-line reply          |
 | Optional depth (logs, raw data, method)                              | `<details>` fold                                                                                                        | hide the answer itself                  |
 | Source or aside                                                      | footnote `[^1]`                                                                                                         | footnotes instead of a link             |
@@ -33,7 +33,7 @@ Use them when they carry meaning the reader would otherwise have to dig out:
 | Next step, choice, link, copyable value                              | **buttons** under a question (below)                                                                                    | buttons on every reply                  |
 | A calendar, the weather, a wait, a list of things, numbers, progress | a **widget** (`widgets` skill) **only when widgets are enabled in this turn**; otherwise bullets or a compact text list | `tg-widget` blocks when widgets are off |
 
-When widgets are enabled in this turn, data goes into a widget first; when widgets are off or absent, use plain bullets or a compact table for comparisons.
+When widgets are enabled in this turn, data goes into a widget first; when widgets are off or absent, NEVER write `tg-widget` blocks — use a compact Markdown table (2-4 columns) for comparisons, prices, specs, or numeric breakdowns, and plain bullets for simple lists.
 Talk stays plain text. Rich formatting is for structure, not decoration: one
 heading level per answer, one table per comparison, one row of buttons per
 decision.

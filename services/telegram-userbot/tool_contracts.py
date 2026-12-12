@@ -30,6 +30,9 @@ DEFAULT_TOOL_TIMEOUT_SECONDS = 90.0
 SLOW_TOOL_LOG_SECONDS = 15.0
 MAX_SPILL_FILES = 50
 SPILL_MAX_AGE_SECONDS = 24 * 60 * 60
+OUTPUT_CAP_HEADER = "x-iva-output-cap"
+_TRUTHY_HEADER_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_HEADER_VALUES = frozenset({"0", "false", "no", "off"})
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 
 # The parameters upstream's @validate_id accepts as an integer id or a username.
@@ -60,6 +63,7 @@ async def install_tool_contracts(
     output_dir=None,
     tool_timeout_seconds=None,
     slow_log_seconds: float = SLOW_TOOL_LOG_SECONDS,
+    require_cap_header: bool = False,
 ):
     """Keep the same server/client and re-register only exposed Telegram functions.
 
@@ -115,11 +119,13 @@ async def install_tool_contracts(
             check_account,
             optional,
             entities,
+            mcp=mcp,
             tool_name=tool.name,
             max_output_chars=limit,
             output_dir=output_dir,
             tool_timeout_seconds=timeout,
             slow_log_seconds=slow_log_seconds,
+            require_cap_header=require_cap_header,
         )
         mcp.remove_tool(tool.name)
         mcp.add_tool(
@@ -263,6 +269,42 @@ def cap_tool_output(
     return head + footer
 
 
+def _request_output_cap_enabled(mcp, *, require_cap_header: bool) -> bool:
+    """Apply LLM output capping only to opted-in callers when serving shared HTTP MCP.
+
+    Programmatic clients (proactive precheck, export scripts) parse full JSON and do
+    not send `x-iva-output-cap: 1`. The agent MCP connection opts in via that header.
+    `TELEGRAM_USERBOT_CAP_ALL=1` restores legacy global capping if explicitly requested.
+    """
+    cap_all = (os.getenv("TELEGRAM_USERBOT_CAP_ALL") or "").strip().lower()
+    if cap_all in _TRUTHY_HEADER_VALUES:
+        return True
+    headers = None
+    get_context = getattr(mcp, "get_context", None)
+    if callable(get_context):
+        try:
+            ctx = get_context()
+            request_context = getattr(ctx, "request_context", None)
+            request = getattr(request_context, "request", None)
+            headers = getattr(request, "headers", None)
+        except Exception:  # noqa: BLE001
+            headers = None
+    if headers is not None:
+        raw = headers.get(OUTPUT_CAP_HEADER)
+        if raw is None and isinstance(headers, dict):
+            for key, value in headers.items():
+                if str(key).lower() == OUTPUT_CAP_HEADER:
+                    raw = value
+                    break
+        if raw is not None:
+            normalized = str(raw).strip().lower()
+            if normalized in _TRUTHY_HEADER_VALUES:
+                return True
+            if normalized in _FALSY_HEADER_VALUES:
+                return False
+    return not require_cap_header
+
+
 def _contract_function(
     fn,
     signature,
@@ -271,11 +313,13 @@ def _contract_function(
     optional,
     entities,
     *,
+    mcp=None,
     tool_name: str = "tool",
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
     output_dir=None,
     tool_timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
     slow_log_seconds: float = SLOW_TOOL_LOG_SECONDS,
+    require_cap_header: bool = False,
 ):
     """Preserve the function's guards, context injection and output conversion."""
     @wraps(fn)
@@ -314,6 +358,8 @@ def _contract_function(
                 f"telegram-userbot: slow tool {tool_name} finished in {elapsed:.1f}s",
                 file=sys.stderr,
             )
+        if not _request_output_cap_enabled(mcp, require_cap_header=require_cap_header):
+            return resolved
         return cap_tool_output(
             tool_name,
             resolved,

@@ -21,9 +21,17 @@ from tool_contracts import (
 
 
 class _FakeMcp:
-    def __init__(self, tools):
+    def __init__(self, tools, headers=None):
         self._tools = {tool.name: tool for tool in tools}
         self._fns = {}
+        self.headers = headers
+
+    def get_context(self):
+        if self.headers is None:
+            return SimpleNamespace(request_context=None)
+        return SimpleNamespace(
+            request_context=SimpleNamespace(request=SimpleNamespace(headers=self.headers))
+        )
 
     async def list_tools(self):
         return list(self._tools.values())
@@ -266,6 +274,58 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ok", msg)
         self.assertIn("tool list_messages timed out", err_log)
         self.assertIn("slow tool get_history finished", err_log)
+
+    async def test_require_cap_header_skips_scripts_and_caps_agent_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = '{"results": [' + ",".join(f'{{"id": {i}, "text": "hello"}}' for i in range(120)) + "]}"
+            self.assertGreater(len(payload), 600)
+
+            def get_history(chat_id: int, limit: int = 100) -> str:
+                return payload
+
+            descriptor = SimpleNamespace(
+                name="get_history",
+                title=None,
+                description="Get history",
+                annotations=None,
+                icons=None,
+                meta=None,
+                outputSchema=None,
+                inputSchema={"properties": {"chat_id": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["chat_id"]},
+            )
+            mcp = _FakeMcp([descriptor], headers={})
+            await install_tool_contracts(
+                mcp,
+                {"get_history": get_history},
+                lambda _: None,
+                max_output_chars=600,
+                output_dir=tmp,
+                require_cap_header=True,
+            )
+
+            # Programmatic caller without x-iva-output-cap gets full valid JSON and creates no spill file.
+            uncapped = await mcp.call("get_history", chat_id=123, limit=100)
+            self.assertEqual(uncapped, payload)
+            self.assertEqual(list(Path(tmp).glob("*.txt")), [])
+
+            # Explicit opt-out header also stays uncapped.
+            mcp.headers = {"x-iva-output-cap": "0"}
+            uncapped_zero = await mcp.call("get_history", chat_id=123, limit=100)
+            self.assertEqual(uncapped_zero, payload)
+
+            # Agent MCP connection sends x-iva-output-cap: 1 and gets capped output + private spill file.
+            mcp.headers = {"X-Iva-Output-Cap": "1"}
+            capped = await mcp.call("get_history", chat_id=123, limit=100)
+            self.assertLessEqual(len(capped), 600)
+            self.assertIn("TRUNCATED by telegram-userbot:", capped)
+            self.assertEqual(len(list(Path(tmp).glob("get_history-*.txt"))), 1)
+
+            # Legacy TELEGRAM_USERBOT_CAP_ALL=1 caps even without header.
+            mcp.headers = {}
+            with patch.dict(os.environ, {"TELEGRAM_USERBOT_CAP_ALL": "1"}):
+                forced = await mcp.call("get_history", chat_id=123, limit=100)
+                self.assertLessEqual(len(forced), 600)
+                self.assertIn("TRUNCATED by telegram-userbot:", forced)
 
 
 if __name__ == "__main__":

@@ -71,8 +71,8 @@ test("every background kind carries its step and cumulative input ceilings", asy
     assert.deepEqual(await auth(turnRequest(TOKEN, turn)), {
       attributes: {
         iva_turn: turn,
-        iva_max_steps: turn === "brief" ? "60" : "40",
-        iva_max_input_tokens: "4000000",
+        iva_max_steps: turn === "brief" || turn === "insight" ? "60" : "40",
+        iva_max_input_tokens: turn === "insight" ? "6000000" : "4000000",
       },
       authenticator: "iva-bearer",
       principalId: "iva-internal-client",
@@ -117,8 +117,8 @@ test(`a kind outside the list gets no attribute (PBT, seed ${SEED})`, async () =
       if (TURN_KINDS.has(sent))
         assert.deepEqual(result.attributes, {
           iva_turn: sent,
-          iva_max_steps: sent === "brief" ? "60" : "40",
-          iva_max_input_tokens: "4000000",
+          iva_max_steps: sent === "brief" || sent === "insight" ? "60" : "40",
+          iva_max_input_tokens: sent === "insight" ? "6000000" : "4000000",
         });
       else assert.deepEqual(result.attributes, {});
     }),
