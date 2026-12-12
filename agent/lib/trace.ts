@@ -735,6 +735,63 @@ export function traceAutoMemory(meta: {
 }
 
 /**
+ * Обратная связь модели по тегу `<memory-used>`: какие из подмешанных карточек реально
+ * пригодились в ответе (только пути и счётчик, без текста и снипетов).
+ */
+export function traceAutoMemoryUsed(
+  used: readonly string[],
+  scopeOverride?: Partial<TraceScope>,
+): void {
+  const data = {
+    used: [...used],
+    usedCount: used.length,
+    empty: used.length === 0,
+  };
+  if (scopeOverride?.turn || scopeOverride?.session) {
+    emit(() => ({
+      kind: "memory",
+      name: "auto-memory-used",
+      turn: scopeOverride.turn,
+      session: scopeOverride.session,
+      source: scopeOverride.source ?? "telegram",
+      data,
+    }));
+    return;
+  }
+  emitInScope((scope) => ({
+    kind: "memory",
+    name: "auto-memory-used",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data,
+  }));
+}
+
+/** Фиксирует попытку ответа эмодзи-реакцией (`setMessageReaction`) вместо текстового сообщения. */
+export function traceOutboxReaction(
+  scope: TraceScope,
+  meta: {
+    readonly emoji: string;
+    readonly ok: boolean;
+    readonly error?: string;
+  },
+): void {
+  emit(() => ({
+    kind: "outbox",
+    name: "reaction",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data: {
+      emoji: meta.emoji,
+      ok: meta.ok,
+      ...(meta.error ? { error: meta.error } : {}),
+    },
+  }));
+}
+
+/**
  * Состав контекста хода: сколько байт памяти уехало в системный промпт.
  *
  * ПРИБЛИЖЕНИЕ, и это важно знать читателю. CORE, PERSONA и время инжектят динамические

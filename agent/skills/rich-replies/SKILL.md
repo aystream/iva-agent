@@ -113,6 +113,28 @@ needs an `https://` URL the Telegram server can fetch; markdown is not parsed
 inside block HTML tags except `<details>`, `<tg-collage>`, `<tg-slideshow>`.
 Escape `*`, `_`, `#`, `|`, `<` in user data you quote (file names, keys, paths).
 
+### Folding long chat answers (~600+ chars)
+
+When an ordinary chat answer exceeds ~600 characters, keep 1–3 takeaway lines
+outside and fold the breakdown, long lists, or logs into
+`<details><summary>Short label</summary>\n...\n</details>`:
+
+- up to 3 folds per message, never nested (`<details>` inside `<details>` breaks
+  rendering);
+- never hide the answer itself or a question for the owner inside a fold;
+- requested documents, digests, and scheduled briefs keep their skill's own
+  structure.
+
+### Emoji reactions (pure acknowledgements)
+
+When the user sends a pure acknowledgement, thanks, or reaction in chat that
+needs no words back, reply with ONLY `<telegram-reaction>EMOJI</telegram-reaction>`
+(nothing before or after the tag). Use standard Telegram reaction emojis only:
+`👍`, `👎`, `❤️`, `🔥`, `👏`, `😁`, `🤔`, `🤯`, `🎉`, `🙏`, `👌`, `💯`, `🤣`,
+`⚡`, `🏆`, `👀`, `🤝`, `🫡`, `😎`, `🤷`. Never use `<telegram-reaction>` when
+a real answer or confirmation is needed, never combine it with text, and never
+use it in scheduled turns (Watch, Brief, Reminder, Insight).
+
 ## Buttons — always under a question, in full-width rows
 
 Buttons always stand under a question line. The text before them ends with an

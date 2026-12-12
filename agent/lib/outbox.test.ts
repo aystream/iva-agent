@@ -794,3 +794,43 @@ await test("a button the model wrote without type reaches Telegram with the type
     /<tg-button type="callback_data" style="danger" data="Нет">/u,
   );
 });
+
+await test("sendThroughOutbox вырезает <memory-used> и <telegram-reaction> и пишет auto-memory-used в Trace", async () => {
+  const { sent, transport } = stub();
+  const before = traceEvents().length;
+
+  const result = await trace.traceOutbox(
+    { turn: "turn_dir", session: "wrun_dir", source: "cron" },
+    "Сводка готова.",
+    () =>
+      sendThroughOutbox(
+        "Сводка готова.\n<memory-used>cards/projects/gigaam.md</memory-used>",
+        transport,
+      ),
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, "Сводка готова.");
+  const added = traceEvents().slice(before);
+  const usedEvent = added.find(
+    (ev) => ev.kind === "memory" && ev.name === "auto-memory-used",
+  );
+  assert.ok(usedEvent, "событие memory/auto-memory-used записано в Trace");
+  assert.equal(usedEvent.turn, "turn_dir");
+  assert.deepEqual(usedEvent.data, {
+    used: ["cards/projects/gigaam.md"],
+    usedCount: 1,
+    empty: false,
+  });
+
+  // Одиночный <telegram-reaction> на пути без setMessageReaction деградирует в эмодзи-текст,
+  // никогда не отправляя сырой тег.
+  const reactStub = stub();
+  const reactResult = await sendThroughOutbox(
+    "<telegram-reaction>👍</telegram-reaction>",
+    reactStub.transport,
+  );
+  assert.equal(reactResult.ok, true);
+  assert.deepEqual(reactStub.sent, [{ kind: "html", text: "👍" }]);
+});

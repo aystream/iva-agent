@@ -316,6 +316,7 @@ test("formatAutoMemoryBlock фильтрует по coverage, режет инъ�
   );
   assert.ok(block.includes("cards/notes/c.md"));
   assert.equal(block.includes("cards/notes/d.md"), false);
+  assert.match(block, /<memory-used>/u);
 });
 
 test("autoMemoryContext ограничивает время поиска по timeoutMs", async () => {

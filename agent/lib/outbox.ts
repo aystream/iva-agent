@@ -30,7 +30,8 @@
 // и голым node (cron → scripts/lib/telegram-send.ts), где «./x.js» → «./x.ts» никто
 // не переписывает.
 import { scanOutbound } from "./security-gate.ts";
-import { traceOutboundGate } from "./trace.ts";
+import { traceAutoMemoryUsed, traceOutboundGate } from "./trace.ts";
+import { parseTelegramDirectives } from "./telegram-delivery.ts";
 import {
   hasRichButtons,
   htmlToPlain,
@@ -226,8 +227,18 @@ export async function sendThroughOutbox(
     alwaysRich = false,
   }: { limit?: number; alwaysRich?: boolean } = {},
 ): Promise<OutboxResult> {
+  if (typeof message !== "string") {
+    throw new TypeError("Outbox message must be a string");
+  }
+  // Вырезаем служебные теги (<memory-used>, <telegram-reaction>, <!-- iva:silent -->)
+  // на самом шве, чтобы они не могли просочиться ни через один путь доставки (включая cron/brief).
+  const directives = parseTelegramDirectives(message);
+  if (directives.memoryUsed !== null) {
+    traceAutoMemoryUsed(directives.memoryUsed);
+  }
+  const cleaned = directives.text || directives.reaction || "";
   // Гейт идёт по всему ответу, HTML виджетов включительно: секрет не уедет и в пузыре.
-  const text = redactNotice(message);
+  const text = redactNotice(cleaned);
 
   const result: OutboxResult = {
     ok: true,

@@ -88,10 +88,18 @@ and that is what makes the card findable by any of them.
   1. Before calling any MCP tool (`telegram-userbot__*`, etc.) for the first
      time in a session, call `load_skill` for its skill first.
   2. Write compact Markdown tables (`| Col | Col |`) and `<details>` folds
-     directly in your reply (Telegram renders them natively). Call
-     `load_skill("rich-replies")` when you need buttons (`callback_data`, `url`,
-     `copy_text`), collages, maps, or complex rich layouts.
-  3. Call `load_skill("widgets")` ONLY when the "Widgets in replies" block is
+     directly in your reply (Telegram renders them natively): when a chat
+     answer grows past ~600 characters, keep 1–3 summary lines outside and move
+     the breakdown into `<details><summary>…</summary>…</details>` (up to 3
+     non-nested folds; documents and briefs keep their own structure). Call
+     `load_skill("rich-replies")` when you need buttons (`callback_data`,
+     `url`, `copy_text`), collages, maps, or complex rich layouts.
+  3. For a pure chat acknowledgement that needs no words ("ок", "спасибо",
+     "принял"), you may reply with ONLY
+     `<telegram-reaction>EMOJI</telegram-reaction>` using a standard Telegram
+     emoji (`👍`, `👌`, `❤️`, `🔥`, `🙏`, `🤝`, `👀`, `🎉`, `🫡`) — never
+     combine it with text, and never use it in scheduled turns.
+  4. Call `load_skill("widgets")` ONLY when the "Widgets in replies" block is
      present in this turn; if widgets are off or absent, do NOT load `widgets`
      or emit `tg-widget` blocks — present comparisons, prices, specs, or
      structured numbers as a compact Markdown table, and plain lists as bullets.

@@ -15,7 +15,7 @@ import {
 } from "./outbox.ts";
 import { scanOutbound } from "./security-gate.ts";
 import { traceOutboundGate, traceWithScope } from "./trace.ts";
-import { parseTelegramDelivery } from "./telegram-delivery.ts";
+import { parseTelegramDirectives } from "./telegram-delivery.ts";
 import { splitWidgets } from "./telegram-widget.ts";
 import { tr } from "./i18n.ts";
 
@@ -89,7 +89,7 @@ export function draftText(text: string, complete: boolean): string {
         text.lastIndexOf("\t"),
       ) + 1,
     );
-  text = parseTelegramDelivery(text).text;
+  text = parseTelegramDirectives(text).text;
   // The final-delivery parser also drops unclosed widget bodies and clamps captions.
   // Do this before the tail cut, which must never reopen a widget as a code fence.
   text = splitWidgets(text)
@@ -111,9 +111,13 @@ export function draftText(text: string, complete: boolean): string {
   const start = text.lastIndexOf("<");
   if (
     start >= 0 &&
-    ["<!-- iva:silent -->", "<tg-button", "<tg-button-row"].some((marker) =>
-      marker.startsWith(text.slice(start)),
-    )
+    [
+      "<!-- iva:silent -->",
+      "<tg-button",
+      "<tg-button-row",
+      "<memory-used>",
+      "<telegram-reaction>",
+    ].some((marker) => marker.startsWith(text.slice(start)))
   )
     text = text.slice(0, start);
   if (text.length > 3500) {

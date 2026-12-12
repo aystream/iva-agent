@@ -30,7 +30,7 @@ import {
   type StatusTransport,
 } from "../lib/outbox.js";
 import { hasRichButtons } from "../lib/telegram-format.js";
-import { parseTelegramDelivery } from "../lib/telegram-delivery.js";
+import { parseTelegramDirectives } from "../lib/telegram-delivery.js";
 import {
   TELEGRAM_RICH_REPLIES,
   type RichReplies,
@@ -45,7 +45,12 @@ import {
 } from "../lib/telegram-inbound.js";
 import { autoMemoryContext } from "../lib/auto-memory.ts";
 import { mediaFromRaw } from "../lib/telegram-parts.js";
-import { traceOutbox, traceStatus } from "../lib/trace.js";
+import {
+  traceAutoMemoryUsed,
+  traceOutbox,
+  traceOutboxReaction,
+  traceStatus,
+} from "../lib/trace.js";
 import { chatModelSeesImages, describeImage } from "../vision.js";
 import { transcribe } from "../transcribe.js";
 import {
@@ -321,6 +326,35 @@ async function sendWidget(
   }
 }
 
+const MAX_TRACKED_INBOUND_CHATS = 500;
+const lastInboundMessageId = new Map<string, number>();
+
+function parsePositiveInt(value: unknown): number | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function rememberInboundMessageId(chatKey: string, messageId: unknown): void {
+  const id = parsePositiveInt(messageId);
+  if (id === null) return;
+  lastInboundMessageId.delete(chatKey);
+  lastInboundMessageId.set(chatKey, id);
+  if (lastInboundMessageId.size > MAX_TRACKED_INBOUND_CHATS) {
+    const oldest = lastInboundMessageId.keys().next().value;
+    if (oldest !== undefined) lastInboundMessageId.delete(oldest);
+  }
+}
+
+function resolveReactionTargetMessageId(
+  chatKey: string,
+  authMessageId: unknown,
+): number | null {
+  return (
+    parsePositiveInt(authMessageId) ?? lastInboundMessageId.get(chatKey) ?? null
+  );
+}
+
 // Вопрос хода для сообщения об обрыве (turn-question.ts): текст принятого сообщения чата и
 // метка вложения. Голос и фото без подписи стирают прежний вопрос.
 export async function rememberAccepted<T>(
@@ -329,12 +363,14 @@ export async function rememberAccepted<T>(
   turn: Promise<T | null>,
 ): Promise<T | null> {
   const accepted = await turn;
-  if (accepted !== null)
+  if (accepted !== null) {
     rememberTurnQuestion(chatKey, {
       text: message.text || message.caption,
       media:
         message.attachments.length > 0 || mediaFromRaw(message.raw) !== null,
     });
+    rememberInboundMessageId(chatKey, message.messageId);
+  }
   return accepted;
 }
 
@@ -597,7 +633,7 @@ const telegram = telegramChannel({
           channel.state.chatType === "private" &&
             channel.telegram.messageThreadId === undefined,
         );
-        const { text } = parseTelegramDelivery(data.message ?? "");
+        const { text } = parseTelegramDirectives(data.message ?? "");
         // Redact the complete text before the draft renderer cuts its tail.
         const progress = draftText(redactNotice(text), true);
         stream?.completeStep(data.stepIndex, data.message ?? "");
@@ -620,37 +656,103 @@ const telegram = telegramChannel({
         data.turnId,
       );
       if (!data.message) return;
-      const { text: message, silent } = parseTelegramDelivery(data.message);
+      const {
+        text: message,
+        silent,
+        reaction,
+        memoryUsed,
+      } = parseTelegramDirectives(data.message);
+      const scope = {
+        turn: data.turnId,
+        session: ctx.session.id,
+        source: "telegram",
+      };
+      if (memoryUsed !== null) {
+        traceAutoMemoryUsed(memoryUsed, scope);
+      }
+      const chatKey = chatKeyOf(
+        channel.telegram.chatId,
+        channel.telegram.messageThreadId,
+      );
       const recordDelivery = (delivered: boolean) =>
         emitTelegramTurnLatency({
-          chatKey: chatKeyOf(
-            channel.telegram.chatId,
-            channel.telegram.messageThreadId,
-          ),
+          chatKey,
           sessionId: ctx.session.id,
           deliveryAt: Date.now(),
           delivered,
           getStatusImpl: getChatStatus,
           setStatusIfImpl: setChatStatusIf,
         });
-      const result = await traceOutbox(
-        {
-          turn: data.turnId,
-          session: ctx.session.id,
-          source: "telegram",
-        },
-        message,
-        () =>
-          sendThroughOutbox(
-            message,
-            outboxTransport(channel.telegram, TELEGRAM_RICH_REPLIES, silent),
-          ),
+      if (reaction && !message) {
+        const currentAuth = ctx.session.auth?.current;
+        const targetId =
+          currentAuth?.authenticator === "iva-bearer"
+            ? null
+            : resolveReactionTargetMessageId(
+                chatKey,
+                currentAuth?.attributes?.message_id,
+              );
+        if (targetId !== null) {
+          try {
+            const res = await channel.telegram.request("setMessageReaction", {
+              chat_id: channel.telegram.chatId,
+              message_id: targetId,
+              reaction: [{ type: "emoji", emoji: reaction }],
+            });
+            if (res.ok) {
+              traceOutboxReaction(scope, { emoji: reaction, ok: true });
+              recordDelivery(true);
+              noteHelperReply(
+                { sessionId: ctx.session.id, turnId: data.turnId },
+                `[reaction] ${reaction}`,
+              );
+              return;
+            }
+            const reason = (res.body as { description?: unknown } | null)
+              ?.description;
+            const errText = `setMessageReaction ${res.status}${typeof reason === "string" ? `: ${reason}` : ""}`;
+            traceOutboxReaction(scope, {
+              emoji: reaction,
+              ok: false,
+              error: errText,
+            });
+            console.error(
+              "[telegram] setMessageReaction отвергнут, шлю эмодзи текстом:",
+              errText,
+            );
+          } catch (err) {
+            const errText = err instanceof Error ? err.message : String(err);
+            traceOutboxReaction(scope, {
+              emoji: reaction,
+              ok: false,
+              error: errText,
+            });
+            console.error(
+              "[telegram] setMessageReaction упал, шлю эмодзи текстом:",
+              errText,
+            );
+          }
+        } else {
+          traceOutboxReaction(scope, {
+            emoji: reaction,
+            ok: false,
+            error: "no target message_id",
+          });
+        }
+      }
+      const outbound = message || reaction || "";
+      if (!outbound) return;
+      const result = await traceOutbox(scope, outbound, () =>
+        sendThroughOutbox(
+          outbound,
+          outboxTransport(channel.telegram, TELEGRAM_RICH_REPLIES, silent),
+        ),
       );
       if (!result.ok) return;
       recordDelivery(true);
       noteHelperReply(
         { sessionId: ctx.session.id, turnId: data.turnId },
-        message,
+        outbound,
       );
     },
     async "turn.failed"(data, channel, ctx) {

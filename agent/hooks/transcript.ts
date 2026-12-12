@@ -3,6 +3,7 @@ import { defineHook } from "eve/hooks";
 // Двусторонний транскрипт: финальный ответ Iva дозаписывается в ТОТ ЖЕ дневной файл
 // vault, что и реплики юзера (agent/lib/telegram-inbound.ts).
 import { appendDaily } from "../lib/vault-daily.js";
+import { parseTelegramDirectives } from "../lib/telegram-delivery.ts";
 import { withoutWidgetCode } from "../lib/telegram-widget.ts";
 
 export default defineHook({
@@ -25,7 +26,14 @@ export default defineHook({
       )
         return;
       if (event.data.finishReason === "tool-calls") return;
-      const text = (event.data.message ?? "").trim();
+      const { text: cleaned, reaction } = parseTelegramDirectives(
+        event.data.message ?? "",
+      );
+      if (reaction && !cleaned) {
+        appendDaily("[iva]", `[reaction] ${reaction}`);
+        return;
+      }
+      const text = cleaned.trim();
       // QUIET — ответ планового хода Watch или Brief «писать не о чем»: в чат он не уходит
       // и в дневной файл не пишется (ADR-0020).
       if (!text || text === "QUIET") return;
