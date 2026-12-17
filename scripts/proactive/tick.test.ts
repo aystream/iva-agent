@@ -1500,3 +1500,45 @@ test("REPAIR1: Watch and Brief omit obsolete login status from their prompts", a
     assert.equal(alerts, 0);
   }
 });
+
+test("Brief retries on transient turn failure and releases slot if all attempts fail", async () => {
+  let attempts = 0;
+  const sleeps: number[] = [];
+  const h = harness();
+  h.config = { ...PROACTIVE_DEFAULTS, briefTimes: ["12:00"] };
+  const deps: TickDeps = {
+    ...h.deps,
+    sleep: (ms) => {
+      sleeps.push(ms);
+      return Promise.resolve();
+    },
+    runTurn: () => {
+      attempts++;
+      if (attempts === 1) {
+        return Promise.resolve(turn("UND_ERR_CONNECT_TIMEOUT", "failed"));
+      }
+      return Promise.resolve(turn("Доброе утро!", "completed"));
+    },
+  };
+  assert.equal(await runProactiveTick(NOON, deps), 0);
+  assert.equal(attempts, 2);
+  assert.deepEqual(sleeps, [60_000]);
+  assert.deepEqual(h.sent, ["Доброе утро!"]);
+
+  // If every retry fails, the brief slot is released so the next tick within 3h can retry.
+  const h2 = harness();
+  h2.config = { ...PROACTIVE_DEFAULTS, briefTimes: ["12:00"] };
+  const sleeps2: number[] = [];
+  const deps2: TickDeps = {
+    ...h2.deps,
+    sleep: (ms) => {
+      sleeps2.push(ms);
+      return Promise.resolve();
+    },
+    runTurn: () => Promise.resolve(turn("provider down", "failed")),
+  };
+  assert.equal(await runProactiveTick(NOON, deps2), 1);
+  assert.deepEqual(sleeps2, [60_000, 180_000]);
+  assert.deepEqual(readState(h2).briefDone.slots, []);
+  assert.equal(h2.sent.length, 1);
+});

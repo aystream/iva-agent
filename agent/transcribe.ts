@@ -60,7 +60,7 @@ function keytermQuery(raw: string | undefined): string {
 
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
 
-export async function transcribe(audio: ArrayBuffer): Promise<string> {
+async function deepgramTranscribe(audio: ArrayBuffer): Promise<string> {
   const language = process.env.DEEPGRAM_LANGUAGE || "multi";
   const url =
     `https://api.deepgram.com/v1/listen?model=nova-3&language=${language}` +
@@ -92,4 +92,46 @@ export async function transcribe(audio: ArrayBuffer): Promise<string> {
       );
     throw error;
   }
+}
+
+// GIGA_ASR: локальный сервис распознавания речи (sherpa-onnx + GigaAM).
+// Включается переменной GIGA_ASR_URL; при сбое — запасной путь Deepgram,
+// если задан DEEPGRAM_API_KEY. Модель: GIGA_ASR_MODEL (по умолчанию rnnt).
+const GIGA_TIMEOUT_MS = 120_000;
+
+async function gigaTranscribe(audio: ArrayBuffer): Promise<string> {
+  const base = (process.env.GIGA_ASR_URL ?? "").replace(/\/+$/u, "");
+  const model = process.env.GIGA_ASR_MODEL || "rnnt";
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([audio], { type: "application/octet-stream" }),
+    "audio",
+  );
+  const res = await fetch(
+    `${base}/transcribe?model=${encodeURIComponent(model)}`,
+    {
+      method: "POST",
+      headers: { "X-API-Key": process.env.GIGA_ASR_TOKEN ?? "" },
+      body: form,
+      signal: AbortSignal.timeout(GIGA_TIMEOUT_MS),
+    },
+  );
+  if (!res.ok) throw new Error(`GigaASR HTTP ${res.status}`);
+  const json = (await res.json()) as { text?: string };
+  return json.text ?? "";
+}
+
+export async function transcribe(audio: ArrayBuffer): Promise<string> {
+  if (process.env.GIGA_ASR_URL) {
+    try {
+      return await gigaTranscribe(audio);
+    } catch (error) {
+      if (!process.env.DEEPGRAM_API_KEY) throw error;
+      console.warn(
+        `[transcribe] GigaASR не ответил, иду в Deepgram: ${(error as Error).message}`,
+      );
+    }
+  }
+  return deepgramTranscribe(audio);
 }

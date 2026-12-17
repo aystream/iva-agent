@@ -100,6 +100,8 @@ const LOCK_WAIT_MS = 1_000;
 const ITEM_MARKER = /<!--\s*iva:item\s+([^\s<>]+)\s*-->/gu;
 /** Brief опоздал больше чем на 3 часа — слот пропускается. */
 const BRIEF_WINDOW_MIN = 3 * 60;
+/** Паузы перед повтором упавшего Brief в том же прогоне (обрыв сети/ёмкость провайдера). */
+const BRIEF_TURN_RETRY_MS = [60_000, 180_000] as const;
 
 export type TickDeps = {
   readonly config: () => ProactiveConfig;
@@ -148,6 +150,8 @@ export type TickDeps = {
   readonly draftTree?: (name: string) => Promise<string | null>;
   /** Токены ходов Watch, Brief и Insight за сегодня (data/usage.jsonl); зовётся при Ceiling > 0. */
   readonly spentToday?: () => Promise<number>;
+  /** Пауза перед повтором хода Brief; нет — настоящий таймер, тесты подставляют пустой. */
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly writeState?: typeof writeProactiveState;
   readonly log?: (line: string) => void;
 };
@@ -159,6 +163,13 @@ type Candidate = WatchItem & {
 
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+const sleepFor = (deps: TickDeps, ms: number): Promise<void> =>
+  deps.sleep
+    ? deps.sleep(ms)
+    : new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
 
 /** Брошенное исключение источника — та же ошибка проверки: тик не падает, пункт `check:` есть. */
 async function checkSafely(
@@ -902,6 +913,7 @@ async function turnText(
   prompt: string,
   what: "watch" | "brief" | "insight",
   log: (line: string) => void,
+  { notifyFailure = true }: { readonly notifyFailure?: boolean } = {},
 ): Promise<{ text: string; trace?: ReminderTurn["trace"] } | null> {
   let turn: ReminderTurn;
   try {
@@ -921,7 +933,7 @@ async function turnText(
       return { text: "", trace: turn.trace };
     }
     log(`proactive: ${what} turn failed: ${cause}`);
-    if (!turn.cancelled) {
+    if (!turn.cancelled && (notifyFailure || deps.signal?.aborted === true)) {
       const tr = await deps.translate();
       const reasonText = describeTurnFailure(cause, tr);
       await deliver(
@@ -1086,9 +1098,27 @@ async function brief(
     previous,
     birthdays: remaining,
   });
-  const turn = await turnText(deps, prepared.prompt, "brief", log);
-  if (turn === null)
-    return { state: claimed, failed: true, ackSaveFailed: false };
+  let turn: { text: string; trace?: ReminderTurn["trace"] } | null = null;
+  for (let attempt = 0; attempt <= BRIEF_TURN_RETRY_MS.length; attempt++) {
+    const last = attempt === BRIEF_TURN_RETRY_MS.length;
+    turn =
+      deps.signal?.aborted === true
+        ? null
+        : await turnText(deps, prepared.prompt, "brief", log, {
+            notifyFailure: last,
+          });
+    if (turn !== null || last || deps.signal?.aborted === true) break;
+    const delay = BRIEF_TURN_RETRY_MS[attempt] ?? 0;
+    log(`proactive: brief turn retry in ${Math.round(delay / 1000)}s`);
+    await sleepFor(deps, delay);
+  }
+  if (turn === null) {
+    // Заявка без подтверждённой доставки возвращается в очередь (brief release),
+    // чтобы следующий тик в пределах 3-часового окна повторил Brief.
+    if (!(await save(deps, state, "brief release", log)))
+      return { state: claimed, failed: true, ackSaveFailed: false };
+    return { state, failed: true, ackSaveFailed: false };
+  }
   let parts = partsForDelivery(turn.text, prepared.birthdayKeys);
   if (parts.length === 0 && slot === 0) {
     log("proactive: morning brief was empty, sent the nothing-new line");
