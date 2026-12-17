@@ -42,6 +42,11 @@ import { chatKeyOf, getChatStatus } from "#lib/run-status.ts";
 import { handleTelegramResetRequest } from "#lib/telegram-reset-route.ts";
 import { resetTargetForControl } from "../lib/telegram-reset.ts";
 import remind from "../../agent/tools/remind.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
+import {
+  readReminderProgress,
+  saveReminderSourceProgress,
+} from "#lib/reminder-progress.ts";
 
 const NOW = Date.UTC(2026, 10, 10, 23, 18, 8);
 const TEXT = "позвонить в клинику";
@@ -180,6 +185,7 @@ test("ReminderLifecycle ResetRetainsDelivery: explicit /stop still sends nothing
     await runReminderFire("r-f1", {
       ...delivery(sends),
       runTurn: async () => ({
+      outcome: outcomeForDouble("waiting", undefined, undefined, true),
         status: "waiting",
         cancelled: true,
         feedback: async () => {},
@@ -358,6 +364,7 @@ test(`ReminderLifecycle legacy content: schema-2 rows from 0.5.0–0.5.12 remain
           runTurn: async () => {
             turns++;
             return {
+      outcome: outcomeForDouble("completed", "done", undefined, undefined),
               status: "completed",
               message: "done",
               feedback: async () => {},
@@ -418,7 +425,8 @@ test("ReminderLifecycle LoseContent: AcceptedVisibleOutcome and OneAttemptPerCap
     ...delivery(sends),
     runTurn: async () => {
       turns++;
-      return { status: "completed", message: TEXT, feedback: async () => {} };
+      return {
+      outcome: outcomeForDouble("completed", TEXT, undefined, undefined), status: "completed", message: TEXT, feedback: async () => {} };
     },
   });
   assert.equal(turns, 1);
@@ -442,7 +450,8 @@ for (const raw of [
       ...delivery(sends),
       runTurn: async () => {
         turns++;
-        return { status: "completed", message: TEXT, feedback: async () => {} };
+        return {
+      outcome: outcomeForDouble("completed", TEXT, undefined, undefined), status: "completed", message: TEXT, feedback: async () => {} };
       },
     });
     assert.equal(turns, 1);
@@ -669,17 +678,42 @@ test("Reminder content: remove and sweep prune only ids absent from the remainin
     content: "text",
     schedule: { kind: "at", atMs: NOW + 100_000 },
   });
+  await saveReminderSourceProgress("r-f1", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-1",
+  });
+  await saveReminderSourceProgress("pending", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-2",
+  });
+  await saveReminderSourceProgress("orphan", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-3",
+  });
   writeFileSync(
     reminderContentFile(),
     JSON.stringify({ ...readReminderContents(), orphan: "text" }),
   );
   assert.equal(await sweepFired(NOW + 24 * 60 * 60_000), 1);
   assert.deepEqual(readReminderContents(), { pending: "text" });
+  assert.equal(await readReminderProgress("r-f1"), null);
+  assert.notEqual(await readReminderProgress("pending"), null);
+  assert.equal(await readReminderProgress("orphan"), null);
   await remove("pending");
   assert.deepEqual(readReminderContents(), {});
+  assert.equal(await readReminderProgress("pending"), null);
   writeFileSync(reminderContentFile(), JSON.stringify({ orphan: "text" }));
+  await saveReminderSourceProgress("orphan", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-4",
+  });
   await assert.rejects(remove("orphan"), /not found/u);
   assert.deepEqual(readReminderContents(), {});
+  assert.equal(await readReminderProgress("orphan"), null);
 });
 
 test(`Reminder content roundtrip: rows keep legacy keys, text and kind survive (seed ${SEED})`, async () => {

@@ -19,7 +19,6 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import fc from "fast-check";
 
 const root = mkdtempSync(join(tmpdir(), "iva-trace-hook-"));
@@ -62,11 +61,8 @@ void test("Telegram fixture matches the channel kind built by installed eve", ()
   const eveRoot = dirname(
     createRequire(import.meta.url).resolve("eve/package.json"),
   );
-  const source = readFileSync(
-    join(eveRoot, "dist/src/runtime/resolve-channel.js"),
-    "utf8",
-  );
-  const template = /`channel:\$\{[^}]+\.name\}`/.exec(source)?.[0];
+  const source = readFileSync(join(eveRoot, "src/server.ts"), "utf8");
+  const template = /`channel:\$\{[^}]+\}`/.exec(source)?.[0];
   assert.ok(
     template,
     "eve no longer derives authored channel kinds from channel:<name>",
@@ -423,22 +419,8 @@ void test("captureContent=false оставляет от события имен�
 
 // --- Результат инструмента: строка JSON и класс сбоя (docs/trace.md, `failure`) ---
 
-type ResultEvent = { type: string; data: Record<string, unknown> };
 // Формы событий — из настоящего eve: статус и error ставит его createActionResultEvent.
-const eveRoot = dirname(
-  createRequire(import.meta.url).resolve("eve/package.json"),
-);
-const { createActionResultEvent } = (await import(
-  pathToFileURL(join(eveRoot, "dist/src/protocol/message.js")).href
-)) as {
-  createActionResultEvent: (input: {
-    result: Record<string, unknown>;
-    sequence: number;
-    stepIndex: number;
-    turnId: string;
-    rejected?: boolean;
-  }) => ResultEvent;
-};
+import { createActionResultEvent } from "eve/core/tool-broker";
 
 function written(
   output: unknown,
@@ -1040,59 +1022,4 @@ void test("Telegram input.requested и input.resolved держат pending-со�
   );
   assert.equal(hasTelegramPendingInputRequests(chatKey, sessionId), false);
   assert.equal(getChatStatus(chatKey)?.pendingInputSessionId, undefined);
-});
-
-void test("action.result получает длительность ms, а медленный вызов пишет предупреждение", () => {
-  const [firstResult] = only("action.result");
-  assert.equal(
-    typeof (firstResult.data as Record<string, unknown>).ms,
-    "number",
-    "action.result содержит вычисленную длительность ms",
-  );
-
-  let clock = 10_000;
-  const warnings: string[] = [];
-  const tracker = traceHookModule.createActionTimingTracker({
-    now: () => clock,
-    slowThresholdMs: 15_000,
-    warn: (line) => warnings.push(line),
-  });
-  tracker.recordRequested("sess-slow", [
-    { kind: "tool-call", callId: "call_fast", toolName: "read_file" },
-    {
-      kind: "tool-call",
-      callId: "call_slow",
-      toolName: "telegram-userbot__list_messages",
-    },
-  ]);
-  clock = 10_250;
-  assert.equal(
-    tracker.consumeDuration("sess-slow", "call_fast", "read_file"),
-    250,
-  );
-  assert.equal(warnings.length, 0);
-
-  clock = 26_500;
-  assert.equal(
-    tracker.consumeDuration(
-      "sess-slow",
-      "call_slow",
-      "telegram-userbot__list_messages",
-    ),
-    16_500,
-  );
-  assert.equal(warnings.length, 1);
-  assert.match(
-    warnings[0] ?? "",
-    /slow action telegram-userbot__list_messages took 16500ms/,
-  );
-  assert.equal(
-    tracker.consumeDuration(
-      "sess-slow",
-      "call_slow",
-      "telegram-userbot__list_messages",
-    ),
-    undefined,
-    "повторное чтение callId возвращает undefined",
-  );
 });

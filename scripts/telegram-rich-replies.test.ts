@@ -280,8 +280,8 @@ void test("канал отдаёт режим в транспорт: при auto
   const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
   const [{ ContextContainer, contextStorage }, { SessionKey }] =
     await Promise.all([
-      import("../node_modules/eve/dist/src/context/container.js"),
-      import("../node_modules/eve/dist/src/context/keys.js"),
+      import("eve/core/context"),
+      import("eve/core/context"),
     ]);
 
   const chatId = "77";
@@ -337,10 +337,27 @@ void test("канал отдаёт режим в транспорт: при auto
     undefined,
   );
 
+  const beforeQuiet = calls.length;
+  await contextStorage.run(ctx, () =>
+    adapter["message.completed"](
+      {
+        finishReason: "stop",
+        message: "Проверяю.\n<!-- iva:none -->\nДля журнала",
+        sequence: 2,
+        stepIndex: 0,
+        turnId: "turn_none",
+      },
+      context,
+    ),
+  );
+  assert.equal(calls.length, beforeQuiet);
+
   for (const [message, method] of [
+    [`Проверяю.\n<!-- iva:silent -->\n${TABLE}`, "sendRichMessage"],
     [`<!-- iva:silent -->\n${TABLE}`, "sendRichMessage"],
     ["<!-- iva:silent -->\nОбычный ответ", "sendMessage"],
   ]) {
+    const beforeSilent = calls.length;
     await contextStorage.run(ctx, () =>
       adapter["message.completed"](
         {
@@ -353,13 +370,14 @@ void test("канал отдаёт режим в транспорт: при auto
         context,
       ),
     );
+    assert.equal(calls.length, beforeSilent + 1);
     const sent = calls.at(-1);
     assert.equal(sent?.method, method);
     assert.equal(
       (sent?.body as { disable_notification?: boolean }).disable_notification,
       true,
     );
-    assert.doesNotMatch(JSON.stringify(sent?.body), /iva:silent/u);
+    assert.doesNotMatch(JSON.stringify(sent?.body), /iva:silent|Проверяю/u);
   }
 });
 

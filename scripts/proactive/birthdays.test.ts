@@ -16,6 +16,7 @@ import {
 import type { GwsRun } from "./precheck.ts";
 import { initialState, writeProactiveState } from "./state.ts";
 import { runProactiveTick, type TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const NOW = Date.parse("2026-12-29T03:30:00Z");
 const ZONE = "Asia/Tashkent";
@@ -235,6 +236,9 @@ async function scenario(
     runTurn: async (prompt) => {
       prompts.push(prompt);
       return Promise.resolve({
+      outcome: outcomeForDouble("completed", (await read()).items
+            .map((item) => `<!-- iva:item ${item.key} -->\n${item.name}`)
+            .join("\n<!-- iva:next -->\n") || "QUIET", undefined, undefined),
         status: "completed",
         message:
           (await read()).items
@@ -293,7 +297,7 @@ test("Watch wakes for day three and today without unread mail or Telegram; repea
   assert.match(noon.items[0].note ?? "", /"daysUntil":3/u);
 });
 
-test("scheduled Brief receives the ready birthday list and distinguishes absent from failed reads", async () => {
+test("scheduled Brief omits birthdays only when Google is not connected", async () => {
   for (const status of [
     "ready",
     "missing",
@@ -314,6 +318,10 @@ test("scheduled Brief receives the ready birthday list and distinguishes absent 
       async (deps, prompts) => {
         assert.equal(await runProactiveTick(NOW, deps), 0);
         assert.match(prompts[0], /^Brief:/u);
+        if (status === "not-connected") {
+          assert.doesNotMatch(prompts[0], /birthday|not-connected/iu);
+          return;
+        }
         assert.match(
           prompts[0],
           new RegExp(`Google Contacts birthdays .*"status":"${status}"`, "u"),

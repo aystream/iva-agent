@@ -13,6 +13,7 @@ import {
   MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
 } from "../agent/lib/model-provider.ts";
+import { COLLEAGUE_ROLE_SPECS } from "../agent/lib/colleagues.ts";
 import { providerContextWindow } from "../packages/context-window/index.ts";
 import {
   ANTIGRAVITY_CONTEXT_WINDOW,
@@ -77,6 +78,17 @@ test("antigravity provider is wired consistently across runtime, catalog, contex
     providerContextWindow("antigravity", ANTIGRAVITY_DEFAULT_MODEL),
     ANTIGRAVITY_CONTEXT_WINDOW,
   );
+  for (const [role, spec] of Object.entries(COLLEAGUE_ROLE_SPECS)) {
+    assert.ok(
+      spec.preferredProviders.includes("antigravity"),
+      `colleague role ${role} missing antigravity in preferredProviders`,
+    );
+    assert.ok(
+      typeof spec.recommendedModels.antigravity === "string" &&
+        isGeminiModelId(spec.recommendedModels.antigravity),
+      `colleague role ${role} recommendedModels.antigravity must be a Gemini model`,
+    );
+  }
   for (const specFile of [
     "specs/AcpSessionLifecycle.tla",
     "specs/AcpSessionLifecycle.cfg",
@@ -87,6 +99,25 @@ test("antigravity provider is wired consistently across runtime, catalog, contex
     "docs/adr/0034-antigravity-acp-provider.md",
   ]) {
     assert.ok(existsSync(join(ROOT, specFile)), `missing ${specFile}`);
+  }
+});
+
+test("both configuration guides list the providers and their background model defaults", () => {
+  for (const file of ["docs/configuration.md", "docs/ru/configuration.md"]) {
+    const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+    const providers = lines.find((line) =>
+      line.startsWith("| `MODEL_PROVIDER`"),
+    );
+    const helpers = lines.find((line) => line.startsWith("| `HELPER_MODEL`"));
+    const on = file.includes("/ru/") ? "у" : "on";
+    for (const name of MODEL_PROVIDER_NAMES) {
+      const model = MODEL_PROVIDERS[name].defaultHelperModel;
+      if (model) {
+        const pair = `\`${model}\` ${on} \`${name}\``;
+        assert.ok(helpers?.includes(pair), `${file}: missing ${pair}`);
+      }
+      assert.ok(providers?.includes(`\`${name}\``), `${file}: missing ${name}`);
+    }
   }
 });
 

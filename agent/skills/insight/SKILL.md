@@ -17,11 +17,6 @@ For a time change, follow Watch's Settings section and verify with `show` again.
 ## 1. Look
 
 Load `watch` and follow its shared procedure when choosing a candidate.
-Budget your steps: combine independent read-only shell checks (past insights,
-recent summaries, `iva plugin list`, trace lookups) into 1–3 batched `bash`
-calls instead of dozens of tiny sequential reads, and pick your candidate early
-so you have plenty of steps left to build, trial-run on real data, fix bugs, and
-write the Card before the turn ceiling.
 
 Before a new candidate, inspect installed failure-fix Cards once at least 24 hours
 after successful installation. Confirm the plugin and installation time from
@@ -250,11 +245,16 @@ Good (an issue):
 
     <tg-button-row><tg-button type="callback_data" data="Разработчику remind-schema-400">Разработчику</tg-button><tg-button type="callback_data" data="Не надо remind-schema-400">Не надо</tg-button></tg-button-row>
 
-Never in an Insight turn: `iva plugin add`, `iva plugin propose`, writing into
-`data/custom/agent/` or `data/custom/plugins/`, installing anything on the host,
-sending a plugin to the Marketplace, `iva diagnose`, an issue or its link, a
-message to anyone. Installing and reporting start only with the owner's tap.
-Code sends your final text; do not send anything yourself.
+In an Insight turn, keep plugin proposals and developer issue reports draft-only:
+`iva plugin add`, `iva plugin propose`, writing into `data/custom/agent/` or
+`data/custom/plugins/`, installing on the host, sending a plugin to the
+Marketplace, `iva diagnose`, and creating an issue or its link start only with
+the owner's tap. Code automatically delivers your final text to the owner's chat
+via Outbox and outbound-Gate; sending that same final report yourself risks
+delivering a duplicate. An external message to a contact is executed for the
+delegated task; a confirmed Owner action authority is only a confirmation marker.
+Without it code still writes once and warns the owner, while the same operation
+key never duplicates either. Insight items and taps never grant authority.
 
 ## 5. After a tap
 

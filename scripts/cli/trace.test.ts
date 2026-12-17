@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/TraceStitch.tla (NoMixedEve)
 // `iva trace` against a temp installation and a fixture journal written from the contract
 // (docs/trace.md), not from the writer: the CLI is the journal's second reader, and a test
 // that generated its input with the writer would only prove the two agree with themselves.
@@ -519,6 +520,7 @@ function commands(
       log: (...args: unknown[]) => printed.push(args.map(String).join(" ")),
       hostName: () => "c1",
       userName: () => "shima",
+      stdoutIsTTY: () => true,
       follow: () => Promise.resolve(),
       ...extra,
     },
@@ -701,14 +703,14 @@ test("help prints in both languages and an unknown subcommand names the three", 
   for (const args of [[], ["help"], ["--help"], ["-h"]]) {
     const { cmdTrace, out } = commands(root);
     await cmdTrace(args);
-    assert.match(out(), /iva trace tail \[--since N\]/u, args.join(" "));
+    assert.match(out(), /iva trace tail \[-n N\] \[--since N\] \[--follow\]/u, args.join(" "));
     assert.match(out(), /read the turn journal/u);
   }
 
   const russian = commands(root, { translate: (_en, ru) => ru });
   await russian.cmdTrace(["help"]);
   assert.match(russian.out(), /читать журнал хода/u);
-  assert.match(russian.out(), /сначала N последних строк/u);
+  assert.match(russian.out(), /-n печатает N последних строк/u);
 
   const wrong = commands(root);
   await assert.rejects(
@@ -778,6 +780,65 @@ test("tail without --since starts at the end of the file", async () => {
   await cmdTrace(["tail"]);
 
   assert.deepEqual(printed, []);
+});
+
+test("tail -n outside a terminal prints the requested tail once and exits", async () => {
+  let followed = false;
+  const { cmdTrace, printed } = commands(home(), {
+    now: () => new Date("2026-08-17T12:00:00.000Z"),
+    stdoutIsTTY: () => false,
+    follow: () => {
+      followed = true;
+      return Promise.resolve();
+    },
+  });
+
+  await cmdTrace(["tail", "-n", "2"]);
+
+  assert.deepEqual(printed, [
+    "09:32:18  turn_12         gate.outbound             clean=true chars=36  text: В Ташкенте +34, ясно. Вечером ветер.",
+    "09:32:19  turn_12         outbox.delivered          ok=true chars=36 480ms",
+  ]);
+  assert.equal(followed, false);
+});
+
+test("tail -n in a terminal exits without --follow and follows with it", async () => {
+  for (const [args, expected] of [
+    [["tail", "-n", "1"], false],
+    [["tail", "-n", "1", "--follow"], true],
+  ] as const) {
+    let followed = false;
+    const { cmdTrace, printed } = commands(home(), {
+      now: () => new Date("2026-08-17T12:00:00.000Z"),
+      stdoutIsTTY: () => true,
+      follow: () => {
+        followed = true;
+        return Promise.resolve();
+      },
+    });
+
+    await cmdTrace(args);
+
+    assert.equal(printed.length, 1, args.join(" "));
+    assert.equal(followed, expected, args.join(" "));
+  }
+});
+
+test("tail in a pipe prints the Unix default of ten lines once and exits", async () => {
+  let followed = false;
+  const { cmdTrace, printed } = commands(home(), {
+    now: () => new Date("2026-08-17T12:00:00.000Z"),
+    stdoutIsTTY: () => false,
+    follow: () => {
+      followed = true;
+      return Promise.resolve();
+    },
+  });
+
+  await cmdTrace(["tail"]);
+
+  assert.equal(printed.length, 10);
+  assert.equal(followed, false);
 });
 
 test("tail waits on a journal that does not exist yet and says so", async () => {
@@ -1258,6 +1319,45 @@ const eveSessions = (turn: StitchedTurn): Set<string> =>
       .map((event) => event.session),
   );
 
+test("a session on a Bridge orphan does not collect keyless eve lines", () => {
+  const bridge = (ts: string, session: string): string =>
+    line({
+      ts,
+      turn: "tg:1:cb:9",
+      session,
+      source: "bridge",
+      kind: "bridge",
+      name: "admitted",
+      data: { decision: "owned" },
+    });
+  const keylessEve = (ts: string, session: string): string =>
+    line({
+      ts,
+      session,
+      source: "unknown",
+      kind: "eve",
+      name: "step.started",
+      data: { sequence: 1, stepIndex: 0 },
+    });
+  const turns = stitchTurns(
+    parseAll([
+      bridge("2026-08-17T10:00:00.000Z", "sess-night"),
+      bridge("2026-08-17T10:00:01.000Z", "sess-a"),
+      keylessEve("2026-08-17T10:00:02.000Z", "sess-night"),
+      keylessEve("2026-08-17T10:00:03.000Z", "sess-a"),
+    ]),
+  );
+
+  assert.deepEqual(
+    turns.map((turn) => [turn.key, turn.events.length, eveSessions(turn).size]),
+    [
+      ["tg:1:cb:9", 2, 0],
+      ["sess-night", 1, 1],
+      ["sess-a", 1, 1],
+    ],
+  );
+});
+
 test("no turn holds the eve lines of two sessions, and any selector is safe", () => {
   fc.assert(
     fc.property(journal, fc.string(), (raws, selector) => {
@@ -1265,7 +1365,15 @@ test("no turn holds the eve lines of two sessions, and any selector is safe", ()
       for (const turn of turns) assert.ok(eveSessions(turn).size <= 1);
       assert.doesNotThrow(() => selectTurn(turns, selector));
     }),
-    { numRuns: 300 },
+    {
+      numRuns: 300,
+      ...(process.env.FC_SEED === undefined
+        ? {}
+        : { seed: Number(process.env.FC_SEED) }),
+      ...(process.env.FC_PATH === undefined
+        ? {}
+        : { path: process.env.FC_PATH }),
+    },
   );
 });
 

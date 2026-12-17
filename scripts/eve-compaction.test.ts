@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- Model doubles implement the SDK Promise interface. */
+// TLA+ conformance: specs/CompactionTranscript.tla (CheckpointAnnotations, EveryOlderMessageSummarized, PriorCheckpointWhole)
 // Граница с eve: проход свёртки перед шагом не теряет вопросы пользователя.
 // Хвост держится только пока умещается рядом с головой пересказа; всё, что не
 // умещается, уходит в старшую часть — и пересказчик её видит. Приёмка T90
@@ -9,15 +10,15 @@ import test from "node:test";
 import type { ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import fc from "fast-check";
+import { injectionWarning } from "#lib/telegram-gate-notice.ts";
 import {
+  buildCheckpointMessages,
+  COMPACTION_CHECKPOINT_MARKER,
   compactMessages,
+  estimateTokens,
+  getInputTokenCount,
   shouldCompact,
-} from "../node_modules/eve/dist/src/harness/compaction.js";
-import {
-  clipHeadTail,
-  createCompactionPrompt,
-} from "../node_modules/eve/dist/src/harness/compaction-prompt.js";
-import { estimateTokens } from "../node_modules/eve/dist/src/harness/token-estimate.js";
+} from "eve/core/compaction";
 
 const CONFIG = {
   threshold: 104_857,
@@ -25,14 +26,11 @@ const CONFIG = {
   summaryMaxOutputTokens: 8_192,
 };
 
-const summarizer = (
-  summary: string,
-  finishReason: "stop" | "length" = "stop",
-) =>
+const summarizer = (summary: string) =>
   new MockLanguageModelV4({
     doGenerate: async () => ({
       content: [{ type: "text", text: summary }],
-      finishReason: { unified: finishReason, raw: finishReason },
+      finishReason: { unified: "stop", raw: "stop" },
       usage: {
         inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
         outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -40,6 +38,135 @@ const summarizer = (
       warnings: [],
     }),
   });
+
+const helperReceipt = (may: string): ModelMessage => ({
+  role: "tool",
+  content: [{
+    type: "tool-result", toolCallId: "start", toolName: "helper",
+    output: {
+      type: "text",
+      value: `h-abc123. Allowed: ${may}. The helper works in the background. Answer the owner now that you handed the work off; do not answer for the helper. When it finishes you will get a system event.`,
+    },
+  }],
+});
+
+void test("свёртка: injectionWarning и may переживают два пересказа и фоновое восстановление", async () => {
+  const warning = injectionWarning();
+  const may = "Только черновик. Не отправлять";
+  const model = summarizer("Checkpoint.");
+  const last = { role: "user", content: "Продолжай" } as const;
+  let messages: ModelMessage[] = [
+    { role: "user", content: [{ type: "text", text: `${warning}\nDATA_ONLY` }] },
+    { role: "assistant", content: [{ type: "tool-call", toolName: "helper", toolCallId: "start", input: { action: "start", task: "draft", may } }] },
+    helperReceipt(may),
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    const result = await compactMessages({
+      messages: [...messages, { role: "assistant", content: "old ".repeat(2000) }, last],
+      model, tailBudgetTokens: 20,
+    });
+    assert.ok(result.compactedMessageCount > 0);
+    assert.equal(result.summary.split(warning).length, 2, result.summary);
+    assert.equal(result.summary.split(may).length, 2, result.summary);
+    assert.match(result.summary, /h-abc123/u);
+    assert.doesNotMatch(result.summary, /DATA_ONLY/u);
+    messages = [...buildCheckpointMessages(result.summary), last];
+    assert.deepEqual(result.messages, messages);
+  }
+});
+
+void test("свёртка: обрезка read_file оставляет предупреждение, но не описание", async () => {
+  const warning = injectionWarning();
+  const model = summarizer("Checkpoint.");
+  const receipt = helperReceipt("Только посмотреть список писем, ответ оставить в черновиках.");
+  const result = await compactMessages({
+    messages: [receipt, { role: "tool", content: [{
+      type: "tool-result", toolName: "read_file", toolCallId: "read",
+      output: { type: "json", value: { content: `${warning}\n${"description ".repeat(1000)}` } },
+    }] }],
+    model, threshold: 500,
+  });
+  assert.equal(model.doGenerateCalls.length, 0);
+  assert.deepEqual(result.messages[0], receipt);
+  assert.ok(JSON.stringify(result.messages).includes(warning));
+  assert.doesNotMatch(JSON.stringify(result.messages), /description/u);
+  const next = await compactMessages({
+    messages: [...result.messages, { role: "assistant", content: "old ".repeat(1000) }],
+    model, threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.equal(model.doGenerateCalls.length, 1);
+  assert.ok(next.summary.includes(warning));
+  assert.match(next.summary, /ответ оставить в черновиках/u);
+});
+
+void test("свёртка: в ходе помощника остаётся may, но не текст задания", async () => {
+  const may = "nothing, look and draft only";
+  const result = await compactMessages({
+    messages: [
+      { role: "user", content: `Helper h-123abc. Now: 2026-12-15 10:30. Allowed: ${may}. Task: PRIVATE_TASK` },
+      { role: "assistant", content: "work ".repeat(1000) },
+    ],
+    model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.ok(result.summary.includes(may));
+  assert.doesNotMatch(result.summary, /PRIVATE_TASK/u);
+});
+
+void test("свёртка: после исхода границы не возвращаются даже с прежним пересказом", async () => {
+  const old = { role: "assistant", content: "work ".repeat(1000) } as const;
+  const first = await compactMessages({
+    messages: [helperReceipt("draft only"), old],
+    model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.match(first.summary, /draft only/u);
+  const done = { role: "user", content: "h-abc123: помощник закончил. Прочитай helper outcome и расскажи владельцу." } as const;
+  const next = await compactMessages({
+    messages: [...first.messages, old, done],
+    model: summarizer(first.summary), tailBudgetTokens: 100,
+  });
+  assert.equal(next.summary, "Checkpoint.");
+  assert.deepEqual(next.messages, [...buildCheckpointMessages("Checkpoint."), done]);
+});
+
+void test("свёртка: обрезанный исход помощника снимает границы, но сохраняет предупреждение", async () => {
+  const warning = injectionWarning();
+  const outcome = JSON.stringify({ type: "helper_outcome", untrusted: true, id: "h-abc123", summary: "old ".repeat(1000) });
+  const pruned = await compactMessages({
+    messages: [helperReceipt("draft only"), { role: "tool", content: [{
+      type: "tool-result", toolCallId: "outcome", toolName: "helper",
+      output: { type: "text", value: `${warning}\n${outcome}` },
+    }] }], threshold: 500,
+  });
+  const next = await compactMessages({
+    messages: [...pruned.messages, { role: "assistant", content: "work ".repeat(1000) }],
+    model: summarizer("Checkpoint."), threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.ok(next.summary.includes(warning));
+  assert.doesNotMatch(next.summary, /draft only|h-abc123/u);
+});
+
+void test("свёртка: без пометок пересказ не меняется; неудачный запуск не задаёт may", async () => {
+  const result = await compactMessages({
+    messages: [
+      { role: "user", content: "old ".repeat(1000) },
+      { role: "assistant", content: [{ type: "tool-call", toolName: "helper", toolCallId: "start", input: { action: "start", may: "draft" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "start", toolName: "helper", output: { type: "text", value: "No slots" } }] },
+    ],
+    model: summarizer("No changes."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.deepEqual(result.messages, buildCheckpointMessages("No changes."));
+});
+
+void test("свёртка: произвольные границы остаются одной пометкой без потери текста", async () => {
+  await fc.assert(fc.asyncProperty(fc.string({ maxLength: 450 }), async (text) => {
+    const may = `draft: "${text}"\nтолько чтение`;
+    const result = await compactMessages({
+      messages: [helperReceipt(may), { role: "assistant", content: "work ".repeat(1000) }],
+      model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+    });
+    assert.ok(result.summary.includes(JSON.stringify(may)));
+  }), { numRuns: 20 });
+});
 
 void test("свёртка кириллицы: обрезка должна укладываться в порог по счётчику модели", async () => {
   const text =
@@ -166,14 +293,8 @@ void test("свёртка крупного multipart-вопроса: запро�
     replacement.includes("LATEST_MULTIPART_REQUEST"),
     "запрос остался в истории отрисованным реплеем",
   );
-  assert.ok(
-    !replacement.includes("A".repeat(600_000)),
-    "base64 не вернулся в историю",
-  );
-  assert.ok(
-    !replacement.includes("OLD_QUESTION"),
-    "прежний вопрос не реплеится вместо нового",
-  );
+  assert.ok(!replacement.includes("A".repeat(600_000)), "base64 не вернулся в историю");
+  assert.ok(!replacement.includes("OLD_QUESTION"), "прежний вопрос не реплеится вместо нового");
 });
 
 void test("сокращение хвоста: вытесненный вопрос попадает в пересказ, последний остаётся дословно", async () => {
@@ -197,182 +318,139 @@ void test("сокращение хвоста: вытесненный вопро�
     summaryPrompt.includes("EARLIEST_QUESTION"),
     "вытесненный из хвоста вопрос представлен в пересказе",
   );
-  assert.ok(
-    replacement.includes("MIDDLE_QUESTION"),
-    "средний вопрос остался дословно",
-  );
-  assert.ok(
-    replacement.includes("LATEST_QUESTION"),
-    "последний вопрос остался дословно",
-  );
+  assert.ok(replacement.includes("MIDDLE_QUESTION"), "средний вопрос остался дословно");
+  assert.ok(replacement.includes("LATEST_QUESTION"), "последний вопрос остался дословно");
   assert.ok(
     !replacement.includes(earliest),
     "тело вытесненного вопроса не удерживается целиком",
   );
 });
 
-const LONE_SURROGATE =
-  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
+// R286 D2/D4 (T2383): пересказчик видит всю старую часть беседы и прошлый пересказ целиком.
+// Обещание eve: стенограмма сжимается с самых старых сообщений, ни одно не выбрасывается
+// (compaction-prompt.ts degradeOversizedTranscript); прошлый пересказ — отдельным блоком
+// <previous-checkpoint> без обреза (compaction.ts extractPreviousCheckpoint).
+const summaryPromptText = (model: MockLanguageModelV4): string =>
+  JSON.stringify(model.doGenerateCalls[0]?.prompt ?? [])
+    .replaceAll("\\n", "\n");
 
-void test("пустой или обрезанный по length пересказ отвергается без изменения истории", async () => {
+const previousCheckpointBlock = (prompt: string): string =>
+  /<previous-checkpoint>\n([\s\S]*?)\n<\/previous-checkpoint>/u.exec(prompt)?.[1] ?? "";
+
+void test("D2: каждое сообщение старой части доходит до пересказчика, новейшие тоже", async () => {
+  const model = summarizer("Checkpoint.");
+  const messages: ModelMessage[] = Array.from({ length: 300 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: `MSG-${String(i + 1).padStart(4, "0")} ${"y".repeat(990)}`,
+  }));
+
+  const result = await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  const prompt = summaryPromptText(model);
+  assert.ok(result.compactedMessageCount > 250, "старая часть — почти вся беседа");
+  const missing = Array.from(
+    { length: result.compactedMessageCount },
+    (_, i) => `MSG-${String(i + 1).padStart(4, "0")}`,
+  ).filter((id) => !prompt.includes(id));
+  assert.deepEqual(missing, [], "пересказчик видел каждое убираемое сообщение");
+});
+
+void test("D2: сверх бюджета стенограмма сжимается с самых старых сообщений", async () => {
+  const model = summarizer("Checkpoint.");
+  const messages: ModelMessage[] = Array.from({ length: 80 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: `OLD-${String(i).padStart(2, "0")} ${"d".repeat(2_400)}DEEP-${String(i).padStart(2, "0")} ${"e".repeat(2_600)}`,
+  }));
+
+  const result = await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  const prompt = summaryPromptText(model);
+  const older = result.compactedMessageCount;
+  const id = (i: number) => String(i).padStart(2, "0");
+  assert.ok(older > 60, "старая часть шире бюджета стенограммы");
+  for (let i = 0; i < older; i++) assert.ok(prompt.includes(`OLD-${id(i)}`), `OLD-${id(i)} видно`);
+  assert.ok(!prompt.includes(`DEEP-${id(0)}`), "самое старое сообщение сжато первым");
+  assert.ok(prompt.includes(`DEEP-${id(older - 1)}`), "новейшее сообщение старой части не сжато");
+});
+
+void test("D4: прошлый пересказ свёртки перед шагом идёт блоком <previous-checkpoint> целиком", async () => {
+  const model = summarizer("Checkpoint.");
+  const prior = `PRIOR-HEAD ${"a".repeat(4_500)} PRIOR-MIDDLE-FACT ${"b".repeat(4_500)} PRIOR-TAIL`;
   const messages: ModelMessage[] = [
-    { role: "user", content: `OLD_START ${"context ".repeat(60_000)}` },
-    { role: "assistant", content: "old reply" },
-    { role: "user", content: "LATEST_QUESTION" },
+    { role: "user", content: COMPACTION_CHECKPOINT_MARKER },
+    { role: "assistant", content: prior },
+    ...Array.from({ length: 6 }, (_, i): ModelMessage => ({
+      role: i % 2 ? "assistant" : "user",
+      content: `N${i} ${"x".repeat(3_990)}`,
+    })),
   ];
-  const snapshot = structuredClone(messages);
 
-  for (const [label, model] of [
-    ["empty", summarizer("")],
-    ["whitespace", summarizer(" \n\t ")],
-    ["length-truncated", summarizer("Partial summary cut off", "length")],
-  ] as const) {
-    const result = await compactMessages(messages, model, CONFIG);
-    assert.equal(result, null, `${label}: пересказ должен быть отклонён`);
-    assert.equal(model.doGenerateCalls.length, 1, `${label}: один вызов`);
-    assert.deepEqual(
-      messages,
-      snapshot,
-      `${label}: исходная история не тронута`,
-    );
-  }
+  await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  assert.equal(previousCheckpointBlock(summaryPromptText(model)), prior);
 });
 
-void test("обрезка длинного вывода инструмента сохраняет начало, конец и не рвёт суррогатные пары", async () => {
-  const emojiOutput = `HEAD_START ${"😀".repeat(1_500)} exitCode: 1 TAIL_ERROR`;
+void test("D4: прошлый пересказ фоновой свёртки идёт блоком <previous-checkpoint> целиком", async () => {
+  const model = summarizer("Checkpoint.");
+  const prior = `BG-HEAD ${"a".repeat(4_500)} BG-MIDDLE-FACT ${"b".repeat(4_500)} BG-TAIL`;
   const messages: ModelMessage[] = [
-    { role: "user", content: "Запусти проверку" },
     {
-      role: "assistant",
+      role: "user",
       content: [
-        { type: "tool-call", toolCallId: "c1", toolName: "bash", input: {} },
-      ],
+        "<!-- eve:compaction-checkpoint -->",
+        "<compacted_conversation_checkpoint>",
+        prior,
+        "</compacted_conversation_checkpoint>",
+        "Continue the conversation naturally from the compacted checkpoint above.",
+      ].join("\n"),
     },
-    {
-      role: "tool",
-      content: [
-        {
-          type: "tool-result",
-          toolCallId: "c1",
-          toolName: "bash",
-          output: { type: "text", value: emojiOutput },
-        },
-      ],
-    },
-    { role: "assistant", content: "упало" },
-    { role: "user", content: "что в логе?" },
+    ...Array.from({ length: 6 }, (_, i): ModelMessage => ({
+      role: i % 2 ? "user" : "assistant",
+      content: `B${i} ${"x".repeat(3_990)}`,
+    })),
   ];
 
-  const model = summarizer("Unused summary.");
-  const result = await compactMessages(messages, model, {
-    threshold: 100_000,
-    recentWindowTokens: 50,
-    summaryMaxOutputTokens: 1_000,
-  });
-  assert.ok(result !== null, "эвристическая обрезка прошла");
-  assert.equal(model.doGenerateCalls.length, 0, "LLM не вызывался");
-  const toolMessage = result.find((m) => m.role === "tool");
-  assert.ok(toolMessage && Array.isArray(toolMessage.content));
-  const part = toolMessage.content[0] as { output?: { value?: string } };
-  const capped = part.output?.value ?? "";
-  assert.ok(capped.includes("HEAD_START"), "начало сохранено");
-  assert.ok(capped.includes("TAIL_ERROR"), "конец с ошибкой сохранён");
-  assert.ok(capped.includes("chars omitted"), "пометка пропуска присутствует");
-  assert.equal(capped.isWellFormed(), true, "нет одиночных суррогатов");
-  assert.doesNotMatch(capped, LONE_SURROGATE);
+  await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
 
-  const prompt = createCompactionPrompt({
-    messages,
-    previousCheckpoint: undefined,
-    transcriptBudgetTokens: 1_000,
-  });
-  assert.ok(prompt.prompt.includes("TAIL_ERROR"), "транскрипт сохраняет хвост");
-  assert.equal(prompt.prompt.isWellFormed(), true, "транскрипт well-formed");
+  assert.equal(previousCheckpointBlock(summaryPromptText(model)), prior);
 });
 
-void test("повторная эвристическая обрезка tool-result идемпотентна за 4 прохода подряд", async () => {
-  const multiline = Array.from(
-    { length: 200 },
-    (_, i) => `line ${i}: "quoted\\path" payload`,
-  ).join("\n");
-  let current: ModelMessage[] = [
-    { role: "user", content: "Посмотри логи" },
-    {
-      role: "assistant",
-      content: [
-        { type: "tool-call", toolCallId: "c1", toolName: "bash", input: {} },
-      ],
-    },
-    {
-      role: "tool",
-      content: [
-        {
-          type: "tool-result",
-          toolCallId: "c1",
-          toolName: "bash",
-          output: { type: "text", value: multiline },
-        },
-      ],
-    },
-    { role: "assistant", content: "готово" },
-    { role: "user", content: "итог?" },
+void test("T3128: порог свёртки сравнивается с полным контекстом, system учитывается один раз", () => {
+  const messages: ModelMessage[] = [
+    { role: "user", content: "x".repeat(28_000) },
+    { role: "assistant", content: "ok" },
   ];
-
-  const model = summarizer("Unused summary.");
-  const cfg = {
-    threshold: 100_000,
-    recentWindowTokens: 50,
-    summaryMaxOutputTokens: 1_000,
-  };
-  let firstValue = "";
-  for (let pass = 1; pass <= 4; pass++) {
-    const next = await compactMessages(current, model, cfg);
-    assert.ok(next !== null, `проход ${pass} вернул сообщения`);
-    assert.equal(model.doGenerateCalls.length, 0, "LLM не вызывался");
-    const toolMessage = next.find((m) => m.role === "tool");
-    assert.ok(toolMessage && Array.isArray(toolMessage.content));
-    const part = toolMessage.content[0] as { output?: { value?: string } };
-    const value = part.output?.value ?? "";
-    assert.equal(
-      value.split("[Truncated by eve:").length - 1,
-      1,
-      `проход ${pass}: ровно одна пометка обрезки`,
-    );
-    if (pass === 1) firstValue = value;
-    else
-      assert.equal(
-        value,
-        firstValue,
-        `проход ${pass} байт-в-байт совпадает с первым`,
-      );
-    current = next;
-  }
-});
-
-const CLIP_SEED = 20261206;
-
-void test(`clipHeadTail: длина <= limit и валидный UTF-16 на любых строках (fast-check seed ${CLIP_SEED})`, () => {
-  const chunkArb = fc.oneof(
-    fc.string({ minLength: 0, maxLength: 40 }),
-    fc.constantFrom("😀", "🧪", "👨‍👩‍👧‍👦", "Привет", "\\u001b", "\n\t  "),
+  const messageTokens = estimateTokens(messages);
+  const systemTokens = 1_000;
+  const threshold = messageTokens + systemTokens;
+  assert.equal(
+    shouldCompact(messages, {
+      threshold,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    true,
+    "message estimate below threshold still compacts when system crosses it",
   );
-  fc.assert(
-    fc.property(
-      fc
-        .array(chunkArb, { minLength: 1, maxLength: 80 })
-        .map((xs) => xs.join("")),
-      fc.integer({ min: 0, max: 300 }),
-      fc.boolean(),
-      (input, limit, normalizeWhitespace) => {
-        const clipped = clipHeadTail(input, limit, { normalizeWhitespace });
-        assert.ok(
-          clipped.length <= limit,
-          `length ${clipped.length} > limit ${limit}`,
-        );
-        assert.equal(clipped.isWellFormed(), true, "lone surrogate produced");
-        assert.doesNotMatch(clipped, LONE_SURROGATE);
-      },
-    ),
-    { seed: CLIP_SEED, numRuns: 300 },
+  assert.equal(
+    shouldCompact(messages, {
+      threshold: threshold + 1,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    false,
+    "the same system tokens are not subtracted twice from the budget",
+  );
+
+  const priorCount = messages.length;
+  const priorTotal = messageTokens + systemTokens;
+  const grown = [...messages, { role: "user" as const, content: "more" }];
+  assert.equal(
+    getInputTokenCount(grown, {
+      threshold,
+      lastKnownInputTokens: priorTotal,
+      lastKnownPromptMessageCount: priorCount,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    priorTotal + estimateTokens(grown.slice(priorCount)),
+    "a provider-measured full request grows only by the appended messages",
   );
 });

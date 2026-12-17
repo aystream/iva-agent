@@ -7,6 +7,12 @@ import {
   vercelOidc,
   type AuthFn,
 } from "eve/channels/auth";
+import {
+  botIdFromToken,
+  TELEGRAM_BOT_ID_HEADER,
+  validTelegramBotId,
+} from "../../packages/telegram-bots/index.ts";
+import { TURN_STEP_CEILING_DEFAULTS } from "eve/core/step-ceiling";
 
 const SERVICE_AUTH = {
   attributes: {},
@@ -16,26 +22,13 @@ const SERVICE_AUTH = {
 } as const;
 
 /**
- * Виды хода, которые ход Ивы называет заголовком `x-iva-turn`. Слой agent/ не импортирует
- * scripts/, поэтому это копия `REMINDER_TURN_KINDS` (scripts/lib/reminder-turn.ts); их
- * совпадение держит scripts/lib/reminder-turn.test.ts.
+ * Виды хода, которые ход Ивы называет заголовком `x-iva-turn`. Список берётся из
+ * единой таблицы пределов шагов ядра без служебного `chat`; его совпадение с
+ * `REMINDER_TURN_KINDS` держит scripts/lib/reminder-turn.test.ts.
  */
-const TURN_MAX_STEPS: Readonly<Record<string, number>> = Object.freeze({
-  watch: 40,
-  brief: 60,
-  insight: 60,
-  reminder: 40,
-  signal: 40,
-  alert: 40,
-  helper: 80,
-});
 const TURN_MAX_INPUT_TOKENS = 4_000_000;
-const TURN_MAX_INPUT_TOKENS_BY_KIND: Readonly<Record<string, number>> =
-  Object.freeze({
-    insight: 6_000_000,
-  });
 export const TURN_KINDS: ReadonlySet<string> = new Set(
-  Object.keys(TURN_MAX_STEPS),
+  Object.keys(TURN_STEP_CEILING_DEFAULTS).filter((kind) => kind !== "chat"),
 );
 
 export function isHelperTurn(
@@ -79,18 +72,65 @@ export function usesHelperModel(
   );
 }
 
+/**
+ * Числовой botId коллеги для текущего хода (Telegram-ход коллеги или его Reminder-ход),
+ * либо null для основного бота Ивы.
+ */
+export function colleagueBotIdOfTurn(
+  ctx: Parameters<typeof isHelperTurn>[0],
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const primaryBotId = botIdFromToken(env.TELEGRAM_BOT_TOKEN);
+  for (const auth of [
+    ctx?.session?.auth?.current,
+    ctx?.session?.auth?.initiator,
+  ]) {
+    if (
+      auth?.authenticator !== "telegram-webhook" &&
+      auth?.authenticator !== "iva-bearer"
+    ) {
+      continue;
+    }
+    const raw = auth.attributes?.bot_id;
+    if (!validTelegramBotId(raw)) continue;
+    if (primaryBotId !== null && raw === primaryBotId) continue;
+    return raw;
+  }
+  return null;
+}
+
 /** Service attributes are accepted only after bearer authentication. */
 function serviceAuth(
   request: Request,
 ): NonNullable<Awaited<ReturnType<AuthFn<Request>>>> {
   const turn = request.headers.get("x-iva-turn");
   if (turn === null || !TURN_KINDS.has(turn)) return SERVICE_AUTH;
-  const attributes = {
+  const rawBotId = request.headers.get(TELEGRAM_BOT_ID_HEADER)?.trim();
+  const primaryBotId = botIdFromToken(process.env.TELEGRAM_BOT_TOKEN);
+  const colleagueBotId =
+    validTelegramBotId(rawBotId) && rawBotId !== primaryBotId
+      ? rawBotId
+      : undefined;
+  const rawReminderId = request.headers.get("x-iva-reminder-id")?.trim();
+  const reminderId =
+    (turn === "reminder" || turn === "signal") &&
+    rawReminderId !== undefined &&
+    /^[A-Za-z0-9._:@/-]{1,120}$/u.test(rawReminderId)
+      ? rawReminderId
+      : undefined;
+  const rawFiredAt = request.headers.get("x-iva-fired-at")?.trim();
+  const firedAt =
+    (turn === "reminder" || turn === "signal") &&
+    rawFiredAt !== undefined &&
+    /^\d{1,16}$/u.test(rawFiredAt)
+      ? rawFiredAt
+      : undefined;
+  const attributes: Record<string, string> = {
     iva_turn: turn,
-    iva_max_steps: String(TURN_MAX_STEPS[turn]),
-    iva_max_input_tokens: String(
-      TURN_MAX_INPUT_TOKENS_BY_KIND[turn] ?? TURN_MAX_INPUT_TOKENS,
-    ),
+    iva_max_input_tokens: String(TURN_MAX_INPUT_TOKENS),
+    ...(colleagueBotId === undefined ? {} : { bot_id: colleagueBotId }),
+    ...(reminderId === undefined ? {} : { iva_reminder_id: reminderId }),
+    ...(firedAt === undefined ? {} : { iva_fired_at: firedAt }),
   };
   if (turn !== "helper") return { ...SERVICE_AUTH, attributes };
   const id = request.headers.get("x-iva-helper");

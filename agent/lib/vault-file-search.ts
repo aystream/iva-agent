@@ -52,18 +52,7 @@ export function resolveVaultToolPath(path: string): string {
   const inside = relative(vault, fromCwd);
   const withinVault =
     inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
-  if (withinVault && existsSync(fromCwd)) return fromCwd;
-  // Когда ASSISTANT_VAULT_DIR вынесен вне cwd/vault, префикс `vault/` в относительном
-  // пути снимаем только если итоговый путь остаётся строго внутри vault.
-  if (/^vault[/\\]/u.test(path)) {
-    const stripped = resolve(vault, path.slice(6));
-    const strippedRel = relative(vault, stripped);
-    const strippedWithinVault =
-      strippedRel === "" ||
-      (!strippedRel.startsWith("..") && !isAbsolute(strippedRel));
-    if (strippedWithinVault && existsSync(stripped)) return stripped;
-  }
-  return fromVault;
+  return withinVault && existsSync(fromCwd) ? fromCwd : fromVault;
 }
 
 export function resolveVaultToolRoot(path?: string): string {

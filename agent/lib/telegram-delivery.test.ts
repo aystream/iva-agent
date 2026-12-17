@@ -1,20 +1,46 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  extractMemoryUsed,
-  parseTelegramDelivery,
-  parseTelegramDirectives,
-} from "./telegram-delivery.ts";
+import { outcomeFromFinalText } from "eve/client";
+import { parseTelegramDelivery, parseTelegramQuiet } from "./telegram-delivery.ts";
 
-void test("a reply uses ordinary delivery unless it begins with the quiet marker", () => {
+void test("a reply without a marker uses ordinary delivery", () => {
   assert.deepEqual(parseTelegramDelivery("Готово"), {
     text: "Готово",
     silent: false,
   });
+});
+
+void test("prefixed iva:none keeps only the internal note in the turn outcome", () => {
+  const message = `Проверяю данные.\nСверяю результаты.${"\n".repeat(9)}<!-- iva:none -->\nИзменений нет.`;
+  assert.deepEqual(outcomeFromFinalText(message), { kind: "none", note: "Изменений нет." });
+  assert.deepEqual(parseTelegramQuiet(message), { quiet: true, note: "Изменений нет." });
+  assert.equal(parseTelegramDelivery(message).text, "");
+});
+
+void test("prefixed iva:silent delivers only the reply without sound", () => {
+  for (const prefix of ["Текст\n", "Текст\r\n  ", "Текст"]) {
+    const message = `${prefix}<!-- iva:silent -->\r\nГотово`;
+    assert.deepEqual(parseTelegramDelivery(message), { text: "Готово", silent: true });
+    const outcome = outcomeFromFinalText(message);
+    assert.equal(outcome.kind, "text");
+    assert.deepEqual(parseTelegramDelivery(outcome.text), { text: "Готово", silent: true });
+  }
   assert.deepEqual(parseTelegramDelivery("Текст\n<!-- iva:silent -->"), {
-    text: "Текст\n<!-- iva:silent -->",
-    silent: false,
+    text: "",
+    silent: true,
   });
+});
+
+void test("a required chat reply strips a leading none but never sends a prefixed note", () => {
+  const chat = { requireChatReply: true };
+  assert.equal(parseTelegramDelivery("<!-- iva:none -->\nОтвет", chat).text, "Ответ");
+  assert.equal(parseTelegramDelivery("Текст\n<!-- iva:none -->\nДля журнала", chat).text, "");
+});
+
+void test("iva:none takes precedence over silent delivery", () => {
+  const message = "<!-- iva:silent -->\nТекст\n<!-- iva:none -->\nДля журнала";
+  assert.equal(parseTelegramDelivery(message).text, "");
+  assert.deepEqual(outcomeFromFinalText(message), { kind: "none", note: "Для журнала" });
 });
 
 void test("the quiet marker is removed from the first line", () => {
@@ -27,98 +53,4 @@ void test("the quiet marker is removed from the first line", () => {
       },
     );
   }
-});
-
-void test("extractMemoryUsed returns null when the tag is absent", () => {
-  assert.deepEqual(extractMemoryUsed("Просто ответ"), {
-    text: "Просто ответ",
-    memoryUsed: null,
-  });
-});
-
-void test("extractMemoryUsed strips closed and unclosed tags and deduplicates refs", () => {
-  assert.deepEqual(
-    extractMemoryUsed(
-      "Настройка на порту 8091.\n<memory-used>cards/projects/gigaam.md, cards/notes/a.md; cards/projects/gigaam.md</memory-used>",
-    ),
-    {
-      text: "Настройка на порту 8091.",
-      memoryUsed: ["cards/projects/gigaam.md", "cards/notes/a.md"],
-    },
-  );
-  assert.deepEqual(extractMemoryUsed("Ответ\n<memory-used></memory-used>"), {
-    text: "Ответ",
-    memoryUsed: [],
-  });
-  assert.deepEqual(
-    extractMemoryUsed(
-      "Ответ во время стрима\n<memory-used>cards/a.md\ncards/b",
-    ),
-    {
-      text: "Ответ во время стрима",
-      memoryUsed: [],
-    },
-  );
-});
-
-void test("parseTelegramDirectives extracts valid reactions and normalizes VS16", () => {
-  assert.deepEqual(
-    parseTelegramDirectives("<telegram-reaction>👍</telegram-reaction>"),
-    {
-      text: "",
-      silent: false,
-      reaction: "👍",
-      memoryUsed: null,
-    },
-  );
-  assert.deepEqual(
-    parseTelegramDirectives("<telegram-reaction>❤</telegram-reaction>"),
-    {
-      text: "",
-      silent: false,
-      reaction: "❤️",
-      memoryUsed: null,
-    },
-  );
-  // Unsupported emoji degrades to plain emoji text so no raw tag leaks.
-  assert.deepEqual(
-    parseTelegramDirectives("<telegram-reaction>🚀</telegram-reaction>"),
-    {
-      text: "🚀",
-      silent: false,
-      reaction: null,
-      memoryUsed: null,
-    },
-  );
-});
-
-void test("parseTelegramDirectives strips mixed reaction tags and combines all directives", () => {
-  assert.deepEqual(
-    parseTelegramDirectives(
-      "Принято! <telegram-reaction>👍</telegram-reaction>",
-    ),
-    {
-      text: "Принято!",
-      silent: false,
-      reaction: null,
-      memoryUsed: null,
-    },
-  );
-  assert.deepEqual(
-    parseTelegramDirectives(
-      "<!-- iva:silent -->\n<telegram-reaction>👌</telegram-reaction>\n<memory-used>cards/notes/ok.md</memory-used>",
-    ),
-    {
-      text: "",
-      silent: true,
-      reaction: "👌",
-      memoryUsed: ["cards/notes/ok.md"],
-    },
-  );
-  assert.deepEqual(parseTelegramDirectives("Текст <telegram-reaction>👍"), {
-    text: "Текст",
-    silent: false,
-    reaction: null,
-    memoryUsed: null,
-  });
 });

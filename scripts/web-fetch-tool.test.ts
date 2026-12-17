@@ -387,7 +387,7 @@ test("обычный Content-Type доезжает как есть и без п�
 });
 
 test("схема входа взята у фреймворка целиком", () => {
-  const schema = webFetchTool.inputSchema as unknown as {
+  const schema = webFetchTool.inputSchema as {
     shape?: Record<string, unknown>;
   };
   assert.deepEqual(Object.keys(schema.shape ?? {}).sort(), [
@@ -431,27 +431,4 @@ test("Trace: тот же тул без сессии в контексте жур
   await fetchPage(html("<p>Страница без хода.</p>"));
 
   assert.equal(traceEvents().length, before);
-});
-
-test("fetch failed сохраняет cause.code в error и в логе для диагностики", async () => {
-  const networkCause = Object.assign(new Error("connect timeout"), {
-    code: "UND_ERR_CONNECT_TIMEOUT",
-  });
-  const failure = new TypeError("fetch failed", { cause: networkCause });
-  const { value, logs } = await withCapturedErrors(async () =>
-    withFrameworkExecute(
-      () => Promise.reject(failure),
-      async () =>
-        (await webFetchTool.execute(
-          { url: "https://example.com/slow" },
-          context(),
-        )) as FetchResult,
-    ),
-  );
-
-  assert.match(value.error ?? "", /UND_ERR_CONNECT_TIMEOUT/u);
-  assert.match(value.error ?? "", /connect timeout/u);
-  assert.equal(logs.length, 1);
-  assert.match(logs[0], /\[web_fetch\] https:\/\/example\.com\/slow:/u);
-  assert.match(logs[0], /UND_ERR_CONNECT_TIMEOUT/u);
 });

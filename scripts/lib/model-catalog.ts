@@ -19,7 +19,6 @@ import {
 import { ANTIGRAVITY_DEFAULT_MODEL } from "../../packages/antigravity-command/index.ts";
 import {
   CANONICAL_REASONING_EFFORTS,
-  COMPATIBLE_REASONING_EFFORTS,
   FALLBACK_REASONING_EFFORTS,
 } from "../../packages/reasoning-levels/index.ts";
 
@@ -68,9 +67,9 @@ export interface FetchModelOptions {
   fetchFn?: typeof fetch;
 }
 
-// Runtime accepts the stable protocol vocabulary. Telegram only offers the live
-// model-specific subset; when the response is missing/broken it uses the conservative
-// three-button fallback. `ultra` is intentionally absent from both lists.
+// Runtime accepts the stable protocol vocabulary, including the levels that
+// Codex Responses can receive directly. Telegram offers the live model-specific
+// subset and uses the conservative fallback when capability data is missing.
 export const EFFORTS = CANONICAL_REASONING_EFFORTS;
 export const FALLBACK_EFFORTS = FALLBACK_REASONING_EFFORTS;
 
@@ -155,10 +154,15 @@ export const CATALOG: Record<string, ProviderCatalogEntry> = {
     // Картинку смотрит выбранная текстовая модель подписки — своей переменной нет.
     visionVar: null,
     visionDef: null,
-    // Кнопки экрана берутся из живого /models подписки (listCodexModelCatalog); здесь только
-    // подпись того же списка. Живьём 03.10.2026 (client_version 0.159.2): gpt-6.1-sol, gpt-6-sol,
-    // gpt-6-luna, gpt-6-astra, gpt-5.6-*, gpt-5.5.
-    models: ["gpt-5.5", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol"],
+    // Кнопки берутся из живого /models подписки (listCodexModelCatalog).
+    // Этот список задаёт известные имена для переклички.
+    models: [
+      "gpt-5.5",
+      "gpt-6-sol",
+      "gpt-6-luna",
+      "gpt-6.1-sol",
+      "gpt-6.3-astra",
+    ],
   },
   claude: {
     label: "Claude (подписка)",
@@ -355,52 +359,6 @@ const optionsFor = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object";
 
-// Уровни усилия из живого каталога: Go отдаёт их в capabilities.reasoning (supported + effort).
-// Рантайм принимает только те уровни, которые действительно умеет отправить провайдеру:
-// Go проносит весь канонический словарь включая "max" (через opencodeFetch в agent/provider.ts),
-// Ollama Cloud ограничен словарём eve (COMPATIBLE_REASONING_EFFORTS), провайдеры вне
-// REASONING_PROVIDERS (custom, openrouter) кнопок не получают.
-const ACCEPTED_COMPATIBLE_EFFORTS: readonly string[] =
-  COMPATIBLE_REASONING_EFFORTS;
-
-const acceptedReasoningLevels = (provider: string): readonly string[] => {
-  if (!providerSupportsReasoning(provider)) return [];
-  if (provider === "ollama") return ACCEPTED_COMPATIBLE_EFFORTS;
-  return EFFORTS;
-};
-
-const normalizeReasoningLevels = (
-  provider: string,
-  levels: readonly unknown[],
-): string[] => {
-  const accepted = acceptedReasoningLevels(provider);
-  const out: string[] = [];
-  for (const value of levels) {
-    if (typeof value !== "string") continue;
-    const level = value.trim().toLowerCase();
-    if (!accepted.includes(level)) continue;
-    if (!out.includes(level)) out.push(level);
-  }
-  return out;
-};
-
-// undefined значит «каталог не прислал structured capabilities» — тогда остаётся плоский
-// reasoningLevels или фолбэк провайдера. Явный capabilities.reasoning с supported:false
-// или без effort (toggle-only модель вроде mimo-v2.6-flash) даёт [], чтобы /model и /think
-// не предлагали уровни, которые модель отвергнет с 400.
-const capabilitiesReasoningLevels = (
-  provider: string,
-  entry: Record<string, unknown> | null,
-): string[] | undefined => {
-  const capabilities = entry?.capabilities;
-  if (!isRecord(capabilities)) return undefined;
-  const reasoning = capabilities.reasoning;
-  if (!isRecord(reasoning)) return undefined;
-  if (reasoning.supported === false) return [];
-  if (!Array.isArray(reasoning.effort)) return [];
-  return normalizeReasoningLevels(provider, reasoning.effort);
-};
-
 const validOptions = (provider: string, entries: unknown): ModelOption[] => {
   if (!Array.isArray(entries)) {
     throw new ModelCatalogError(
@@ -423,17 +381,10 @@ const validOptions = (provider: string, entries: unknown): ModelOption[] => {
     seen.add(id);
     options.push({
       id,
-      reasoningLevels: (() => {
-        if (!providerSupportsReasoning(provider)) return [];
-        const live = capabilitiesReasoningLevels(provider, entry);
-        if (live !== undefined) return live;
-        if (entry && Array.isArray(entry.reasoningLevels))
-          return normalizeReasoningLevels(
-            provider,
-            entry.reasoningLevels as unknown[],
-          );
-        return providerFallbackReasoningLevels(provider);
-      })(),
+      reasoningLevels:
+        entry && Array.isArray(entry.reasoningLevels)
+          ? ([...(entry.reasoningLevels as unknown[])] as string[])
+          : providerFallbackReasoningLevels(provider),
     });
   }
   if (!options.length) {

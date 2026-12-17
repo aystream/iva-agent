@@ -27,7 +27,7 @@ import {
   type AcpPermissionProfile,
   type AcpThinkingEffort,
 } from "./lib/antigravity-acp.ts";
-import { dataDir } from "./lib/data-dir.ts";
+import { dataDir, resolveDataDir } from "./lib/data-dir.ts";
 import { readPluginEnv } from "./lib/plugin-config.ts";
 import { expandPluginPlaceholders, readPlugin } from "./lib/plugin-reader.ts";
 import {
@@ -44,23 +44,18 @@ import {
 import { providerContextWindow } from "../packages/context-window/index.ts";
 import {
   MODEL_PROVIDERS,
+  REPLAY_REASONING_VARS,
   resolveModelProvider,
   type ModelProviderName,
 } from "./lib/model-provider.ts";
-import {
-  CANONICAL_REASONING_EFFORTS as EFFORTS,
-  COMPATIBLE_REASONING_EFFORTS,
-  type CompatibleReasoningEffort,
-} from "../packages/reasoning-levels/index.ts";
+import { CANONICAL_REASONING_EFFORTS as EFFORTS } from "../packages/reasoning-levels/index.ts";
 import { toolNameWireMiddleware } from "./lib/tool-wire-name.ts";
 import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
-import {
-  compactionUsageMiddleware,
-  isCompactionPrompt,
-  type UsageLabel,
-} from "./lib/usage-tap.ts";
+import { compactionUsageMiddleware, type UsageLabel } from "./lib/usage-tap.ts";
 import { isRecord } from "../packages/guards/index.ts";
+import { getActiveBrokerEnv } from "eve/core/tool-loop";
+import { compactionThreshold } from "./lib/compaction.ts";
 
 type WrappableModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 type ModelStreamPart =
@@ -202,16 +197,85 @@ function wireSessionId(sessionId?: string): string {
   return id.length > 0 ? id : PROCESS_SESSION_ID;
 }
 
-/** Заголовки клиента для активного провайдера. Требует их только Go; остальным — ничего. */
+/** Заголовки клиента для провайдера. Требует их только Go; остальным — ничего. */
 export function providerRequestHeaders(
   sessionId?: string,
+  provider: ModelProviderName = providerName,
 ): Record<string, string> | undefined {
-  if (providerName !== "opencode") return undefined;
+  if (provider !== "opencode") return undefined;
   return {
     "x-opencode-session": wireSessionId(sessionId),
     "user-agent": IVA_USER_AGENT,
   };
 }
+
+/** Возвращает ли провайдер рассуждение прошлых шагов обратно модели. */
+export function providerReplaysReasoning(
+  provider: ModelProviderName = providerName,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const flag = REPLAY_REASONING_VARS[provider];
+  if (flag !== undefined) return env[flag] === "1";
+  if (!MODEL_PROVIDERS[provider].replaysReasoning) return false;
+  if (provider !== "opencode") return true;
+  const protocol =
+    provider === providerName
+      ? providerConfig.opencodeProtocol
+      : resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL);
+  return protocol === "chat-completions";
+}
+
+function providerEndpoint(
+  provider: ModelProviderName,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly baseURL: string; readonly apiKey: string | undefined } {
+  if (provider === providerName) {
+    return {
+      baseURL: providerConfig.baseURL,
+      apiKey: providerConfig.apiKey,
+    };
+  }
+  switch (provider) {
+    case "ollama":
+      return {
+        baseURL: env.OLLAMA_BASE_URL ?? "https://ollama.com/v1",
+        apiKey: env.OLLAMA_API_KEY,
+      };
+    case "opencode":
+      return {
+        baseURL: "https://opencode.ai/zen/go/v1",
+        apiKey: env.OPENCODE_API_KEY,
+      };
+    case "openrouter":
+      return {
+        baseURL: "https://openrouter.ai/api/v1",
+        apiKey: env.OPENROUTER_API_KEY,
+      };
+    case "codex":
+      return { baseURL: CODEX_BASE_URL, apiKey: undefined };
+    case "claude":
+      return { baseURL: "process://claude", apiKey: undefined };
+    case "antigravity":
+      return { baseURL: "process://antigravity", apiKey: undefined };
+    case "custom":
+      return {
+        baseURL: (env.CUSTOM_BASE_URL ?? "").trim().replace(/\/+$/, ""),
+        apiKey: env.CUSTOM_API_KEY,
+      };
+  }
+}
+
+// AI SDK ставит свой User-Agent (`ai/… ai-sdk/… runtime/node.js`) поверх заголовков
+// провайдера — ровно то «имя SDK», которое Go отказывается принимать. Поэтому у Go свой
+// fetch: имя клиента ставится в самом запросе, после SDK. ID диалога SDK не трогает,
+// он едет обычными заголовками модели.
+export const opencodeFetch: typeof fetch = (input, init) => {
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  headers.set("user-agent", IVA_USER_AGENT);
+  return fetch(input, { ...init, headers });
+};
 
 // THINKING_EFFORT (.env, пишут /model и /think в Telegram): reasoning-усилие модели.
 // Codex получает его через providerOptions.openai.reasoningEffort ниже. Ollama Cloud
@@ -222,206 +286,17 @@ const effortRaw = (process.env.THINKING_EFFORT ?? "").toLowerCase();
 export const thinkingEffort = EFFORTS.includes(effortRaw)
   ? effortRaw
   : undefined;
-// eve нормализует поле reasoning по COMPATIBLE_REASONING_EFFORTS — канонического "max"
-// там нет, и с ним определение агента не проходит сборку. Для OpenCode Go
-// (chat/completions) проносим "max" через eve как "xhigh", а opencodeFetch возвращает
-// литерал "max" уже на проводе. На Go Responses (compatibleReasoning === false),
-// Ollama Cloud и custom эту подмену не включаем.
-const opencodeMaxEffort =
-  selected.name === "opencode" &&
-  selected.compatibleReasoning &&
-  effortRaw === "max";
-const compatibleEffort = opencodeMaxEffort ? "xhigh" : effortRaw;
+const COMPATIBLE_EFFORTS = ["low", "medium", "high"] as const;
+type CompatibleEffort = (typeof COMPATIBLE_EFFORTS)[number];
 // CUSTOM_REASONING=1 (.env): владелец custom-эндпоинта подтверждает, что тот понимает
 // reasoning_effort (Meta Model API, vLLM с reasoning-моделью). По умолчанию — не шлём.
 const customReasoning =
   selected.name === "custom" && process.env.CUSTOM_REASONING === "1";
-export const compatibleThinkingEffort: CompatibleReasoningEffort | undefined =
+export const compatibleThinkingEffort: CompatibleEffort | undefined =
   (selected.compatibleReasoning || customReasoning) &&
-  (COMPATIBLE_REASONING_EFFORTS as readonly string[]).includes(compatibleEffort)
-    ? (compatibleEffort as CompatibleReasoningEffort)
+  (COMPATIBLE_EFFORTS as readonly string[]).includes(effortRaw)
+    ? (effortRaw as CompatibleEffort)
     : undefined;
-
-/**
- * Низкое рассуждение для фоновых вызовов (свёртка истории и memory-night): чат держит
- * THINKING_EFFORT владельца (например max), а пересказ и ночная сборка не сжигают бюджет
- * рассуждения. На OpenAI-compatible моделях включается только когда THINKING_EFFORT задан
- * (признак, что выбранная модель принимает уровни и не является toggle-only вроде mimo).
- */
-export const lowReasoningProviderOptions:
-  | {
-      readonly openai: {
-        readonly reasoningEffort: "low";
-        readonly reasoningSummary: null;
-      };
-    }
-  | { readonly openaiCompatible: { readonly reasoningEffort: "low" } }
-  | undefined =
-  providerName === "codex" ||
-  (providerName === "opencode" &&
-    providerConfig.opencodeProtocol === "responses" &&
-    thinkingEffort !== undefined)
-    ? { openai: { reasoningEffort: "low", reasoningSummary: null } }
-    : compatibleThinkingEffort !== undefined
-      ? { openaiCompatible: { reasoningEffort: "low" } }
-      : undefined;
-
-/**
- * Понижает reasoning_effort до "low" на вызове пересказа при свёртке истории eve.
- * Вместе с гвардом withMaxEffort это не даёт сжатию упереться в потолок 8 192 токенов
- * на рассуждениях при THINKING_EFFORT=max.
- */
-export const compactionEffortMiddleware: LanguageModelMiddleware = {
-  transformParams({ params }) {
-    if (!lowReasoningProviderOptions || !isCompactionPrompt(params.prompt))
-      return Promise.resolve(params);
-    const existing = params.providerOptions ?? {};
-    const merged =
-      "openai" in lowReasoningProviderOptions
-        ? {
-            ...existing,
-            openai: {
-              ...(isRecord(existing.openai) ? existing.openai : {}),
-              ...lowReasoningProviderOptions.openai,
-            },
-          }
-        : {
-            ...existing,
-            openaiCompatible: {
-              ...(isRecord(existing.openaiCompatible)
-                ? existing.openaiCompatible
-                : {}),
-              ...lowReasoningProviderOptions.openaiCompatible,
-            },
-          };
-    return Promise.resolve({ ...params, providerOptions: merged });
-  },
-};
-
-/**
- * При THINKING_EFFORT=max на OpenCode Go (chat/completions) eve не знает литерала "max"
- * и шлёт подставленный "xhigh". Для выбранной текстовой модели возвращаем литерал "max";
- * для чужой модели (HELPER_MODEL ≠ OPENCODE_MODEL, vision-фоллбэк) снимаем заглушку "xhigh",
- * чтобы не отправить неподдерживаемый уровень чужой модели. Вызовы без reasoning_effort
- * и явный THINKING_EFFORT=xhigh остаются нетронутыми.
- */
-function withMaxEffort(body: unknown): string | undefined {
-  if (!opencodeMaxEffort || typeof body !== "string") return undefined;
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (!isRecord(parsed)) return undefined;
-    if (parsed.reasoning_effort !== "xhigh") return undefined;
-    if (parsed.model === providerConfig.textModel) {
-      parsed.reasoning_effort = "max";
-      return JSON.stringify(parsed);
-    }
-    delete parsed.reasoning_effort;
-    return JSON.stringify(parsed);
-  } catch {
-    return undefined;
-  }
-}
-
-function normalizeNullChoicesJson(raw: string): string | undefined {
-  if (!raw.includes('"choices"') || !raw.includes("null")) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return undefined;
-    if (parsed.choices !== null || parsed.error !== undefined) return undefined;
-    return JSON.stringify({ ...parsed, choices: [] });
-  } catch {
-    return undefined;
-  }
-}
-
-function normalizeOpencodeSseLine(line: string): string {
-  const hasCr = line.endsWith("\r");
-  const core = hasCr ? line.slice(0, -1) : line;
-  if (!core.startsWith("data:")) return line;
-  const payload = core.slice(5).trimStart();
-  if (!payload || payload === "[DONE]") return line;
-  const fixed = normalizeNullChoicesJson(payload);
-  if (fixed === undefined) return line;
-  return `data: ${fixed}${hasCr ? "\r" : ""}`;
-}
-
-/**
- * Шлюз OpenCode Go иногда присылает пустой чанк с `"choices":null` (без поля `error`),
- * из-за чего `@ai-sdk/openai-compatible` падает невосстановимым `AI_TypeValidationError`
- * на `attempts: 1` и обрывает ход/сессию. Подменяем такой `choices: null` на `choices: []`
- * на лету, оставляя все остальные чанки и реальные ошибки (`error`) нетронутыми.
- */
-async function sanitizeOpencodeResponse(response: Response): Promise<Response> {
-  if (!response.ok || !response.body) return response;
-  const contentType = (
-    response.headers.get("content-type") ?? ""
-  ).toLowerCase();
-  if (contentType.includes("text/event-stream")) {
-    const decoder = new TextDecoder("utf-8");
-    const encoder = new TextEncoder();
-    let buffer = "";
-    const stream = response.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          buffer += decoder.decode(chunk, { stream: true });
-          const parts = buffer.split("\n");
-          buffer = parts.pop() ?? "";
-          if (parts.length === 0) return;
-          const out = parts.map(normalizeOpencodeSseLine).join("\n") + "\n";
-          controller.enqueue(encoder.encode(out));
-        },
-        flush(controller) {
-          buffer += decoder.decode();
-          if (buffer.length > 0) {
-            controller.enqueue(
-              encoder.encode(normalizeOpencodeSseLine(buffer)),
-            );
-          }
-        },
-      }),
-    );
-    const headers = new Headers(response.headers);
-    headers.delete("content-length");
-    return new Response(stream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-  if (contentType.includes("application/json")) {
-    const raw = await response.text();
-    const fixed = normalizeNullChoicesJson(raw);
-    const headers = new Headers(response.headers);
-    headers.delete("content-length");
-    return new Response(fixed ?? raw, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-  return response;
-}
-
-// AI SDK ставит свой User-Agent (`ai/… ai-sdk/… runtime/node.js`) поверх заголовков
-// провайдера — ровно то «имя SDK», которое Go отказывается принимать. Поэтому у Go свой
-// fetch: имя клиента ставится в самом запросе, после SDK. ID диалога SDK не трогает,
-// он едет обычными заголовками модели.
-export const opencodeFetch: typeof fetch = async (input, init) => {
-  const headers = new Headers(
-    init?.headers ?? (input instanceof Request ? input.headers : undefined),
-  );
-  headers.set("user-agent", IVA_USER_AGENT);
-  const body = withMaxEffort(init?.body);
-  const response =
-    body !== undefined
-      ? await (async () => {
-          // Длина тела изменилась: заголовок SDK пересчитывать нечем, пусть его считает fetch.
-          headers.delete("content-length");
-          return fetch(input, { ...init, headers, body });
-        })()
-      : await fetch(input, { ...init, headers });
-  return sanitizeOpencodeResponse(response);
-};
 
 // --- Codex (подписка ChatGPT): Responses API через @ai-sdk/openai ----------------------------
 // Кастомный fetch: перед КАЖДЫМ запросом подставляет свежий Bearer + ChatGPT-Account-ID
@@ -476,9 +351,66 @@ async function codexRequestHeaders(
   return headers;
 }
 
+const CODEX_TURN_STATE_LIMIT = 256;
+const CODEX_TURN_STATE_TTL_MS = 30 * 60_000;
+const codexTurnStateBySession = new Map<
+  string,
+  { readonly token: string; readonly savedAtMs: number }
+>();
+
+function rememberCodexTurnState(
+  sessionKey: string | null,
+  response: Response,
+  nowMs = Date.now(),
+): void {
+  if (!sessionKey) return;
+  if (response.status >= 400) {
+    // Drop stale sticky routing token on any HTTP error so retries re-route cleanly.
+    codexTurnStateBySession.delete(sessionKey);
+    return;
+  }
+  const turnState = response.headers.get("x-codex-turn-state")?.trim();
+  if (!turnState) return;
+  // Move key to the end (LRU eviction above CODEX_TURN_STATE_LIMIT).
+  codexTurnStateBySession.delete(sessionKey);
+  codexTurnStateBySession.set(sessionKey, { token: turnState, savedAtMs: nowMs });
+  if (codexTurnStateBySession.size > CODEX_TURN_STATE_LIMIT) {
+    const oldest = codexTurnStateBySession.keys().next().value;
+    if (oldest !== undefined) codexTurnStateBySession.delete(oldest);
+  }
+}
+
+/**
+ * Приклеить заголовки кэш-роутинга Codex-бэкенда (`session_id` + sticky `x-codex-turn-state`).
+ * Проверено 2026-12-16 на `gpt-6.3-astra`: без HTTP-заголовка `session_id` бэкенд
+ * `chatgpt.com/backend-api/codex/responses` всегда возвращает `cached_tokens: 0` даже при
+ * `prompt_cache_key` в JSON-теле; с `session_id` + `x-codex-turn-state` кэш работает (~99%).
+ */
+export function applyCodexCacheRoutingHeaders(
+  headers: Headers,
+  sessionKey: string | null,
+  nowMs = Date.now(),
+): void {
+  if (!sessionKey) return;
+  headers.set("session_id", sessionKey);
+  const entry = codexTurnStateBySession.get(sessionKey);
+  if (!entry) return;
+  if (nowMs - entry.savedAtMs > CODEX_TURN_STATE_TTL_MS) {
+    codexTurnStateBySession.delete(sessionKey);
+    return;
+  }
+  headers.set("x-codex-turn-state", entry.token);
+}
+
+/** Сброс таблицы sticky turn-state (для тестов). */
+export function clearCodexTurnStateCache(): void {
+  codexTurnStateBySession.clear();
+}
+
 export const codexFetch: typeof fetch = async (input, init) => {
   let headers = await codexRequestHeaders(init);
   let body = init?.body;
+  let cacheSessionKey: string | null = null;
   if (
     typeof body === "string" &&
     String((input as Request).url ?? input).endsWith("/responses")
@@ -486,6 +418,9 @@ export const codexFetch: typeof fetch = async (input, init) => {
     try {
       const j: unknown = JSON.parse(body);
       if (!isRecord(j)) throw new TypeError("Responses body is not an object");
+      if (typeof j.prompt_cache_key === "string" && j.prompt_cache_key.trim().length > 0) {
+        cacheSessionKey = j.prompt_cache_key.trim();
+      }
       j.store = false;
       delete j.previous_response_id;
       // eve 0.47+ инжектит это поле для моделей openai/*, приватный бэкенд подписки его не понимает
@@ -509,18 +444,22 @@ export const codexFetch: typeof fetch = async (input, init) => {
       /* не JSON — не трогаем */
     }
   }
+  applyCodexCacheRoutingHeaders(headers, cacheSessionKey);
   const response = await fetch(input, { ...init, headers, body });
+  rememberCodexTurnState(cacheSessionKey, response);
   if (typeof body !== "string" || !(await isCodexAuthFailure(response)))
     return response;
 
   try {
     await forceRefreshAccessToken();
     headers = await codexRequestHeaders(init);
+    applyCodexCacheRoutingHeaders(headers, cacheSessionKey);
   } catch (cause) {
     throw codexAuthExpiredError(cause);
   }
 
   const retry = await fetch(input, { ...init, headers, body });
+  rememberCodexTurnState(cacheSessionKey, retry);
   if (retry.status === 401) throw codexAuthExpiredError();
   return retry;
 };
@@ -1009,40 +948,46 @@ const liveWireObserver = (model: string): LanguageModelMiddleware => ({
   },
 });
 /**
- * Текстовая модель активного провайдера. Общая для КАЖДОГО узла графа: корень и субагенты
- * обязаны говорить с одним провайдером, свои createOpenAICompatible/env в субагентах не заводим.
+ * Текстовая модель выбранного провайдера (по умолчанию активный провайдер Ивы,
+ * для хода коллеги — любой провайдер из MODEL_PROVIDER_NAMES).
  */
 export function makeTextModel(options: {
+  provider?: ModelProviderName;
   model?: string;
   sessionId?: string;
   chatModelSeesImages: ImageCapability;
   // Чей шаг ведёт модель: расход компактации eve уходит в usage.jsonl под этим ходом.
   usage?: UsageLabel;
+  env?: NodeJS.ProcessEnv;
 }) {
-  return wrapLanguageModel({
+  const targetProvider = options.provider ?? providerName;
+  const targetModel = options.model ?? providerConfig.textModel;
+  const model = wrapLanguageModel({
     model: makeBareTextModel(
-      options.model ?? providerConfig.textModel,
+      targetModel,
       options.sessionId,
       options.usage,
+      targetProvider,
+      options.env,
     ),
     middleware: [
       repeatGuardMiddleware,
       attachImagesMiddleware(options.chatModelSeesImages),
       toolSchemaRetryMiddleware,
-      ...(providerName === "claude" || providerName === "antigravity"
+      ...(targetProvider === "claude" || targetProvider === "antigravity"
         ? []
         : [modelFirstChunkDeadlineMiddleware]),
       adjacentUserMessagesMiddleware,
       // Порядок свободен: кодирование идемпотентно, других читателей toolName в цепочке нет.
-      toolNameWireMiddleware(MODEL_PROVIDERS[providerName].toolNameMax),
-      compactionEffortMiddleware,
-      compactionUsageMiddleware(
-        options.usage,
-        options.model ?? providerConfig.textModel,
-      ),
+      toolNameWireMiddleware(MODEL_PROVIDERS[targetProvider].toolNameMax),
+      compactionUsageMiddleware(options.usage, targetModel),
       // prettier-ignore
-      ...(process.env.IVA_LIVE_WIRE === "1" ? [liveWireObserver(options.model ?? providerConfig.textModel)] : []),
+      ...(process.env.IVA_LIVE_WIRE === "1" ? [liveWireObserver(targetModel)] : []),
     ],
+  });
+  // Only the Codex route has a verified tool_choice=none wire contract.
+  return Object.assign(model, {
+    supportsToolChoiceNone: targetProvider === "codex",
   });
 }
 
@@ -1051,15 +996,20 @@ export function makeOpenCodeModel(
   model: string,
   protocol: OpenCodeProtocol,
   sessionId?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ) {
-  if (!PROVIDERS.opencode.apiKey)
+  const apiKey =
+    env === process.env
+      ? (PROVIDERS.opencode.apiKey ?? env.OPENCODE_API_KEY)
+      : env.OPENCODE_API_KEY;
+  if (!apiKey)
     throw new Error(
       "MODEL_PROVIDER=opencode requires OPENCODE_API_KEY — run: iva config",
     );
   const config = {
     baseURL: PROVIDERS.opencode.baseURL,
-    apiKey: PROVIDERS.opencode.apiKey,
-    headers: providerRequestHeaders(sessionId),
+    apiKey,
+    headers: providerRequestHeaders(sessionId, "opencode"),
     fetch: opencodeFetch,
   };
   return protocol === "responses"
@@ -1097,32 +1047,41 @@ function antigravityPermissions(env: NodeJS.ProcessEnv): AcpPermissionProfile {
   return "autonomous";
 }
 
-async function resolveAntigravityMcpServers(
+function foldConnectionPart(part: string): string {
+  return part
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+const PLUGIN_PROXY_HEALTH_TIMEOUT_MS = 1_500;
+
+async function isPluginProxyHealthy(port: number): Promise<boolean> {
+  try {
+    const answer = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(PLUGIN_PROXY_HEALTH_TIMEOUT_MS),
+    });
+    if (!answer.ok) return false;
+    const body: unknown = await answer.json();
+    return (
+      typeof body === "object" && body !== null && "ok" in body && !!body.ok
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveAntigravityMcpServers(
   env: NodeJS.ProcessEnv,
 ): Promise<AcpMcpServer[]> {
   const specs: AcpMcpServer[] = [];
+  const pluginSpecs: AcpMcpServer[] = [];
+  const excludedBrokerConnections: string[] = [];
   const root = process.cwd();
-  const data = resolve(root, dataDir());
+  const data = resolve(root, resolveDataDir(root, env.ASSISTANT_DATA_DIR));
   const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
   const vault = resolve(root, rawVault || "vault");
-  const bridgeScript = join(
-    root,
-    "scripts",
-    ["iva-acp-tools-mcp", "ts"].join("."),
-  );
-  if (existsSync(bridgeScript)) {
-    const bridgeEnv: Array<{ name: string; value: string }> = [
-      { name: "IVA_ROOT", value: root },
-      { name: "ASSISTANT_DATA_DIR", value: data },
-      { name: "ASSISTANT_VAULT_DIR", value: vault },
-    ];
-    specs.push({
-      name: "iva-tools",
-      command: process.execPath,
-      args: [bridgeScript],
-      env: bridgeEnv,
-    });
-  }
+
   try {
     const state = await readPluginsState(data);
     for (const entry of state.plugins) {
@@ -1135,6 +1094,14 @@ async function resolveAntigravityMcpServers(
       const fileEnv = readPluginEnv(entry.name, data);
       for (const [serverName, declared] of Object.entries(report.mcp)) {
         if (declared.type !== "stdio") continue;
+        // When the permanent HTTP MCP proxy (`iva-mcp-<plugin>-<server>.service`) is
+        // already alive on its assigned loopback port, route through Tool Broker instead
+        // of spawning a second competing stdio process (issue #437). Direct stdio stays
+        // the fallback when no proxy is running.
+        const proxyPort = entry.mcp?.[serverName]?.port;
+        if (proxyPort !== undefined && (await isPluginProxyHealthy(proxyPort))) {
+          continue;
+        }
         const command = declared.command.startsWith("./")
           ? join(pRoot, declared.command)
           : declared.command;
@@ -1152,7 +1119,7 @@ async function resolveAntigravityMcpServers(
             data: pData,
           });
         }
-        specs.push({
+        pluginSpecs.push({
           name: `plugin-${entry.name}-${serverName}`,
           command,
           args,
@@ -1161,11 +1128,53 @@ async function resolveAntigravityMcpServers(
             value,
           })),
         });
+        // This stdio MCP plugin is exposed directly to ACP (fallback without live proxy);
+        // tell the broker bridge to omit its generated HTTP-proxy twin (`mcp-<plugin>--<server>`).
+        const pluginPart = foldConnectionPart(entry.name);
+        const serverPart = foldConnectionPart(serverName);
+        if (pluginPart && serverPart) {
+          excludedBrokerConnections.push(`mcp-${pluginPart}--${serverPart}`);
+        }
       }
     }
   } catch {
     // Ошибка чтения стороннего плагина не мешает основному ходу ACP.
   }
+
+  const bridgeScript = join(
+    root,
+    "scripts",
+    ["iva-acp-tools-mcp", "ts"].join("."),
+  );
+  if (existsSync(bridgeScript)) {
+    const activeBroker = getActiveBrokerEnv();
+    const bridgeEnv: Array<{ name: string; value: string }> = [
+      { name: "IVA_ROOT", value: root },
+      { name: "ASSISTANT_DATA_DIR", value: data },
+      { name: "ASSISTANT_VAULT_DIR", value: vault },
+    ];
+    if (activeBroker !== undefined) {
+      // Server-owned Tool Broker: short-lived per-turn capability token, zero auth secrets in agy env.
+      bridgeEnv.push(
+        { name: "IVA_BROKER_URL", value: activeBroker.brokerUrl },
+        { name: "IVA_BROKER_TOKEN", value: activeBroker.brokerToken },
+      );
+      if (excludedBrokerConnections.length > 0) {
+        bridgeEnv.push({
+          name: "IVA_BROKER_EXCLUDE_CONNECTIONS",
+          value: [...new Set(excludedBrokerConnections)].join(","),
+        });
+      }
+    }
+    specs.push({
+      name: "iva-tools",
+      command: process.execPath,
+      args: [bridgeScript],
+      env: bridgeEnv,
+    });
+  }
+
+  specs.push(...pluginSpecs);
   return specs;
 }
 
@@ -1188,6 +1197,11 @@ export function makeAntigravityModel(
     thinkingEffort: antigravityThinkingEffort(env),
     permissions: antigravityPermissions(env),
     env,
+    compactionEpoch: () => getActiveBrokerEnv()?.compactionEpoch,
+    compactionThresholdTokens: compactionThreshold(providerConfig.contextWindow),
+    onProgress: (label, phase) => {
+      getActiveBrokerEnv()?.onProgress?.(label, phase);
+    },
     mcpServers:
       options.withTools === false
         ? []
@@ -1199,31 +1213,41 @@ function makeBareTextModel(
   model: string,
   sessionId?: string,
   usage?: UsageLabel,
+  targetProvider: ModelProviderName = providerName,
+  env: NodeJS.ProcessEnv = process.env,
 ) {
   // Codex-подписка говорит на Responses API — отдельная модель-фабрика (@ai-sdk/openai).
   // Claude-подписка — тоже своя модель: рукописная LanguageModelV4 поверх Claude Code CLI
   // (stream-json), потому что API-адреса у неё нет вовсе.
   // Antigravity — официальный немодифицированный `agy acp` (ACP v1, ADR-0034).
   // Go выбирает провод явно; остальные API-ключи говорят chat/completions.
-  if (providerName === "codex") return makeCodexModel(model, sessionId);
-  if (providerName === "claude")
+  if (targetProvider === "codex") return makeCodexModel(model, sessionId);
+  if (targetProvider === "claude")
     return makeClaudeCliModel(model, {
       sessionId,
       turn: usage,
       attemptMiddleware: modelFirstChunkDeadlineMiddleware,
     });
-  if (providerName === "antigravity")
-    return makeAntigravityModel(model, { sessionId });
-  if (providerName === "opencode")
+  if (targetProvider === "antigravity")
+    return makeAntigravityModel(model, { sessionId, env });
+  if (targetProvider === "opencode")
     return makeOpenCodeModel(
       model,
-      providerConfig.opencodeProtocol!,
+      targetProvider === providerName
+        ? providerConfig.opencodeProtocol!
+        : resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL),
       sessionId,
+      env,
+    );
+  const endpoint = providerEndpoint(targetProvider, env);
+  if (targetProvider === "custom" && !endpoint.baseURL)
+    throw new Error(
+      "MODEL_PROVIDER=custom requires CUSTOM_BASE_URL (OpenAI-compatible base, e.g. https://api.example.com/v1) — run: iva config",
     );
   return createOpenAICompatible({
-    name: `iva-${providerName}`,
-    baseURL: providerConfig.baseURL,
-    apiKey: providerConfig.apiKey,
+    name: `iva-${targetProvider}`,
+    baseURL: endpoint.baseURL,
+    apiKey: endpoint.apiKey,
     // Без этого стрим OpenAI-совместимых провайдеров НЕ несёт usage (нет stream_options:
     // {include_usage:true}) → событие step.completed приходит без поля usage, и учёт токенов
     // (agent/hooks/usage.ts) пуст. Включаем, чтобы провайдер отдавал расход в финальном чанке.
@@ -1238,7 +1262,8 @@ function makeBareTextModel(
 // Ollama Cloud (оба DeepSeek) приняли второй запрос с reasoning_content и без.
 // SDK openai-compatible сам возвращает полученное рассуждение этим полем; DeepSeek в thinking
 // mode требует возврат после инструмента (#296). Codex сохраняет encrypted_content, как прежде.
-// custom и OpenRouter ждут пробы возврата; Go Responses и Claude тоже чистят вывод
+// custom и OpenRouter возвращают по флагу владельца (CUSTOM_/OPENROUTER_REPLAY_REASONING=1,
+// #411), без него чистят; Go Responses и Claude тоже чистят вывод
 // и промпт, включая историю, записанную до смены вендора в той же сессии.
 // Исходный дефект закрыт у всех: deepseek (openai-compatible) отдавал reasoning-часть без поля
 // `text`, а ai@7 ModelMessage-схема требует у reasoning string `text` → AI_InvalidPromptError в
@@ -1316,13 +1341,14 @@ export function reasoningReplayMiddleware(
 
 /** Оборачивает текстовую модель правилом возврата рассуждения активного вендора. */
 export function withReplayableReasoning(
-  model: WrappableModel,
-  replays: boolean = MODEL_PROVIDERS[providerName].replaysReasoning &&
-    (providerName !== "opencode" ||
-      providerConfig.opencodeProtocol === "chat-completions"),
+  model: WrappableModel & { readonly supportsToolChoiceNone?: boolean },
+  replays: boolean = providerReplaysReasoning(),
 ): WrappableModel {
-  return wrapLanguageModel({
+  const wrapped = wrapLanguageModel({
     model,
     middleware: reasoningReplayMiddleware(replays),
+  });
+  return Object.assign(wrapped, {
+    supportsToolChoiceNone: model.supportsToolChoiceNone,
   });
 }

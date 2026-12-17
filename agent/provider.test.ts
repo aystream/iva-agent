@@ -19,6 +19,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   generateText,
   jsonSchema,
+  stepCountIs,
   streamText,
   wrapLanguageModel,
   type ModelMessage,
@@ -33,7 +34,8 @@ import type {
   LanguageModelV4StreamResult,
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
-import { classifyModelCallError } from "../node_modules/eve/dist/src/harness/model-call-error.js";
+import { classifyModelCallError } from "eve/core/tool-loop";
+import { compactMessages } from "eve/core/compaction";
 import { CLAUDE_TOOL_NAME_MAX, ClaudeCliError } from "./lib/claude-cli.ts";
 import { writeAuth, type CodexAuth, TOKEN_URL } from "./lib/codex-auth.ts";
 import { MODEL_PROVIDERS, MODEL_PROVIDER_NAMES } from "./lib/model-provider.ts";
@@ -812,25 +814,17 @@ const { makeTextModel: makeTextModelOllama } = await import("./provider.ts");
 
 type ProviderModule = typeof import("./provider.ts");
 
-async function loadOpencodeProvider(
-  extra: Record<string, string> = {},
-  cacheKey = "",
-): Promise<ProviderModule> {
-  const overrides: Record<string, string> = {
-    MODEL_PROVIDER: "opencode",
-    OPENCODE_API_KEY: "sk-test",
-    ...extra,
+async function loadOpencodeProvider(): Promise<ProviderModule> {
+  const previous = {
+    MODEL_PROVIDER: process.env.MODEL_PROVIDER,
+    OPENCODE_API_KEY: process.env.OPENCODE_API_KEY,
   };
-  const previous: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(overrides)) {
-    previous[key] = process.env[key];
-    process.env[key] = value;
-  }
+  process.env.MODEL_PROVIDER = "opencode";
+  process.env.OPENCODE_API_KEY = "sk-test";
   try {
     // Query в specifier даёт отдельный экземпляр модуля; TS такой путь не резолвит,
     // поэтому specifier — переменная, а форма модуля закреплена типом ниже.
-    // Кэш импорта живёт по строке целиком, поэтому другой набор env — другой cacheKey.
-    const specifier = `./provider.ts?provider=opencode${cacheKey ? `&${cacheKey}` : ""}`;
+    const specifier = "./provider.ts?provider=opencode";
     const loaded: unknown = await import(specifier);
     return loaded as ProviderModule;
   } finally {
@@ -839,33 +833,6 @@ async function loadOpencodeProvider(
       else process.env[key] = value;
     }
   }
-}
-
-/** Гонит тело через fetch провайдера Go и возвращает JSON, ушедший на провод. */
-async function sentBodyOf(
-  provider: ProviderModule,
-  url: string,
-  body: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const originalFetch = globalThis.fetch;
-  let captured: string | undefined;
-  try {
-    globalThis.fetch = (_input, init) => {
-      const raw = init?.body;
-      if (typeof raw === "string") captured = raw;
-      return Promise.resolve(new Response("{}", { status: 200 }));
-    };
-    await provider.opencodeFetch(url, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  } finally {
-    // Возврат в finally, а не через t.after: два вызова подряд в одном тесте иначе
-    // сохраняют заглушку первого как «настоящий» fetch и оставляют её следующим тестам.
-    globalThis.fetch = originalFetch;
-  }
-  assert.ok(captured, "тело запроса не ушло");
-  return JSON.parse(captured) as Record<string, unknown>;
 }
 
 function chatCompletion(): Response {
@@ -980,226 +947,6 @@ await test(`ID сессии уходит как есть, пустой заме�
     { seed: SESSION_HEADER_SEED, numRuns: 50 },
   );
   assert.match(processId, /^iva-[0-9a-f-]{36}$/u);
-});
-
-// --- Go: max effort на Chat Completions -------------------------------------------------------
-// Каталог Go отдаёт max и xhigh отдельно (например, deepseek-v4.1-flash: low|high|max,
-// qwen3.8-max: low|medium|xhigh, minimax-m4: оба). eve литерал max не принимает, поэтому при
-// THINKING_EFFORT=max через eve едет заглушка xhigh, а opencodeFetch возвращает литерал max
-// на проводе — только для выбранной текстовой модели на chat/completions и только когда eve
-// действительно поставил reasoning_effort: "xhigh". Явный xhigh, Go Responses, прямые вызовы
-// без reasoning и чужие модели (хелпер, vision) остаются без правки.
-const GO_CHAT_URL = "https://opencode.ai/zen/go/v1/chat/completions";
-const GO_RESPONSES_URL = "https://opencode.ai/zen/go/v1/responses";
-
-await test("Go: max уходит в reasoning_effort на Chat Completions", async () => {
-  const go = await loadOpencodeProvider(
-    { THINKING_EFFORT: "max" },
-    "effort=max-chat",
-  );
-  assert.equal(go.compatibleThinkingEffort, "xhigh");
-  const body = await sentBodyOf(go, GO_CHAT_URL, {
-    model: go.providerConfig.textModel,
-    messages: [],
-    reasoning_effort: "xhigh",
-  });
-  assert.equal(body.reasoning_effort, "max");
-  assert.equal("reasoning" in body, false);
-});
-
-await test("Go: явный xhigh уходит как xhigh и не подменяется на max", async () => {
-  const go = await loadOpencodeProvider(
-    { THINKING_EFFORT: "xhigh" },
-    "effort=xhigh",
-  );
-  assert.equal(go.compatibleThinkingEffort, "xhigh");
-  const body = await sentBodyOf(go, GO_CHAT_URL, {
-    model: go.providerConfig.textModel,
-    messages: [],
-    reasoning_effort: "xhigh",
-  });
-  assert.equal(body.reasoning_effort, "xhigh");
-});
-
-await test("Go: на Responses при THINKING_EFFORT=max тело не правится и compatibleThinkingEffort пуст", async () => {
-  const go = await loadOpencodeProvider(
-    { OPENCODE_PROTOCOL: "responses", THINKING_EFFORT: "max" },
-    "protocol=responses&effort=max",
-  );
-  assert.equal(go.compatibleThinkingEffort, undefined);
-  const original = {
-    model: go.providerConfig.textModel,
-    input: [],
-  };
-  const body = await sentBodyOf(go, GO_RESPONSES_URL, original);
-  assert.deepEqual(body, original);
-});
-
-await test("Go: вызов без reasoning_effort остаётся без правки, а у чужой модели (хелпер, vision) заглушка xhigh снимается", async () => {
-  const go = await loadOpencodeProvider(
-    { THINKING_EFFORT: "max" },
-    "effort=max-guards",
-  );
-  const noReasoning = await sentBodyOf(go, GO_CHAT_URL, {
-    model: go.providerConfig.textModel,
-    messages: [],
-  });
-  assert.equal("reasoning_effort" in noReasoning, false);
-  const helper = await sentBodyOf(go, GO_CHAT_URL, {
-    model: `${go.providerConfig.textModel}-helper`,
-    messages: [],
-    reasoning_effort: "xhigh",
-  });
-  assert.equal(
-    "reasoning_effort" in helper,
-    false,
-    "чужая HELPER_MODEL не получает синтетический xhigh от textModel",
-  );
-  const vision = await sentBodyOf(go, GO_CHAT_URL, {
-    model: go.providerConfig.visionModel,
-    messages: [],
-    reasoning_effort: "xhigh",
-  });
-  assert.equal(
-    "reasoning_effort" in vision,
-    false,
-    "vision-модель не получает синтетический xhigh от textModel",
-  );
-  // Явный low у чужой модели не трогается.
-  const helperLow = await sentBodyOf(go, GO_CHAT_URL, {
-    model: `${go.providerConfig.textModel}-helper`,
-    messages: [],
-    reasoning_effort: "low",
-  });
-  assert.equal(helperLow.reasoning_effort, "low");
-});
-
-await test("Go: opencodeFetch нормализует SSE-чанк с choices: null в choices: [] даже при разрыве чанка посередине UTF-8, но не трогает объекты с error", async () => {
-  const go = await loadOpencodeProvider({}, "sanitize=sse-null-choices");
-  const encoder = new TextEncoder();
-  const payload = [
-    'data: {"id":"","object":"","created":0,"model":"deepseek-v4.1-flash","choices":null}\n\n',
-    'data: {"id":"1","choices":[{"index":0,"delta":{"content":"Привет"}}]}\n\n',
-    'data: {"error":{"message":"upstream"},"choices":null}\n\n',
-    "data: [DONE]\n\n",
-  ].join("");
-  const bytes = encoder.encode(payload);
-  // Режем поток мелкими кусками по 11 байт (разрывая и JSON, и кириллицу)
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (let i = 0; i < bytes.length; i += 11) {
-        controller.enqueue(bytes.subarray(i, i + 11));
-      }
-      controller.close();
-    },
-  });
-  const savedFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = () =>
-      Promise.resolve(
-        new Response(stream, {
-          status: 200,
-          headers: { "content-type": "text/event-stream; charset=utf-8" },
-        }),
-      );
-    const res = await go.opencodeFetch(GO_CHAT_URL, {
-      method: "POST",
-      body: JSON.stringify({ model: go.providerConfig.textModel }),
-    });
-    const text = await res.text();
-    assert.match(
-      text,
-      /"model":"deepseek-v4\.1-flash","choices":\[\]/u,
-      "пустой чанк с choices: null должен стать choices: []",
-    );
-    assert.match(
-      text,
-      /"content":"Привет"/u,
-      "обычный UTF-8 чанк не должен биться",
-    );
-    assert.match(
-      text,
-      /"error":\{"message":"upstream"\},"choices":null/u,
-      "объект с полем error остаётся нетронутым",
-    );
-    assert.match(text, /data: \[DONE\]/u);
-  } finally {
-    globalThis.fetch = savedFetch;
-  }
-});
-
-await test("Go: opencodeFetch нормализует JSON-ответ с choices: null и пропускает non-2xx без правки", async () => {
-  const go = await loadOpencodeProvider({}, "sanitize=json-null-choices");
-  const savedFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = () =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            id: "",
-            object: "",
-            created: 0,
-            model: "deepseek-v4.1-flash",
-            choices: null,
-          }),
-          {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          },
-        ),
-      );
-    const okRes = await go.opencodeFetch(GO_CHAT_URL, { method: "POST" });
-    const parsed = (await okRes.json()) as { choices?: unknown };
-    assert.deepEqual(parsed.choices, []);
-
-    globalThis.fetch = () =>
-      Promise.resolve(
-        new Response('{"choices":null,"error":{"message":"bad"}}', {
-          status: 500,
-          headers: { "content-type": "application/json" },
-        }),
-      );
-    const errRes = await go.opencodeFetch(GO_CHAT_URL, { method: "POST" });
-    assert.equal(errRes.status, 500);
-    assert.equal(
-      await errRes.text(),
-      '{"choices":null,"error":{"message":"bad"}}',
-    );
-  } finally {
-    globalThis.fetch = savedFetch;
-  }
-});
-
-await test("Go: при другом уровне тело запроса не меняется", async () => {
-  const go = await loadOpencodeProvider(
-    { THINKING_EFFORT: "high" },
-    "effort=high",
-  );
-  assert.equal(go.compatibleThinkingEffort, "high");
-  const original = {
-    model: go.providerConfig.textModel,
-    messages: [],
-    reasoning_effort: "high",
-  };
-  const chat = await sentBodyOf(go, GO_CHAT_URL, original);
-  assert.deepEqual(chat, original);
-});
-
-await test("Ollama: THINKING_EFFORT=max не подменяется на xhigh", async () => {
-  const previousProvider = process.env.MODEL_PROVIDER;
-  const previousEffort = process.env.THINKING_EFFORT;
-  process.env.MODEL_PROVIDER = "ollama";
-  process.env.THINKING_EFFORT = "max";
-  try {
-    const specifier = "./provider.ts?provider=ollama&effort=max";
-    const ollama = (await import(specifier)) as ProviderModule;
-    assert.equal(ollama.compatibleThinkingEffort, undefined);
-  } finally {
-    if (previousProvider === undefined) delete process.env.MODEL_PROVIDER;
-    else process.env.MODEL_PROVIDER = previousProvider;
-    if (previousEffort === undefined) delete process.env.THINKING_EFFORT;
-    else process.env.THINKING_EFFORT = previousEffort;
-  }
 });
 
 // --- Провайдер отверг схему инструмента: повтор без lookaround-паттернов -----------------------
@@ -1379,7 +1126,99 @@ void test("property: withoutLookaroundPatterns drops exactly the lookaround patt
 });
 
 // --- Codex: инструменты уходят с strict:false, иначе Responses включает строгий режим сам --
-const { codexProviderOptions } = await import("./provider.ts");
+const {
+  applyCodexCacheRoutingHeaders,
+  clearCodexTurnStateCache,
+  codexProviderOptions,
+} = await import("./provider.ts");
+
+void test("codexFetch sends session_id header from prompt_cache_key and echoes x-codex-turn-state across steps", async (t) => {
+  clearCodexTurnStateCache();
+  const dir = mkdtempSync(join(tmpdir(), "iva-codex-cache-hdr-"));
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString("base64url");
+  writeFileSync(
+    join(dir, "codex-auth.json"),
+    JSON.stringify({
+      access_token: `hdr.${payload}.sig`,
+      refresh_token: "rt",
+      accountId: "acc-test",
+      planType: "pro",
+    }),
+  );
+  const seenHeaders: Array<{ sessionId: string | null; turnState: string | null }> = [];
+  const origFetch = globalThis.fetch;
+  let callNum = 0;
+  globalThis.fetch = (_input, init) => {
+    callNum += 1;
+    const h = new Headers(init?.headers);
+    seenHeaders.push({
+      sessionId: h.get("session_id"),
+      turnState: h.get("x-codex-turn-state"),
+    });
+    return Promise.resolve(
+      new Response("{}", {
+        status: 200,
+        headers: callNum === 1 ? { "x-codex-turn-state": "sticky-token-abc" } : {},
+      }),
+    );
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    clearCodexTurnStateCache();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const body = JSON.stringify({
+    model: "gpt-6.3-astra",
+    prompt_cache_key: "iva_sess_cache_1",
+    input: [],
+  });
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+
+  assert.deepEqual(seenHeaders, [
+    { sessionId: "iva_sess_cache_1", turnState: null },
+    { sessionId: "iva_sess_cache_1", turnState: "sticky-token-abc" },
+  ]);
+
+  const probe = new Headers();
+  applyCodexCacheRoutingHeaders(probe, "iva_sess_cache_1");
+  assert.equal(probe.get("session_id"), "iva_sess_cache_1");
+  assert.equal(probe.get("x-codex-turn-state"), "sticky-token-abc");
+
+  // Expired sticky token (>30 min) is dropped automatically while session_id remains.
+  const expiredProbe = new Headers();
+  applyCodexCacheRoutingHeaders(expiredProbe, "iva_sess_cache_1", Date.now() + 31 * 60_000);
+  assert.equal(expiredProbe.get("session_id"), "iva_sess_cache_1");
+  assert.equal(expiredProbe.get("x-codex-turn-state"), null);
+
+  // HTTP >= 400 clears any stored sticky token for that session.
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  globalThis.fetch = () => Promise.resolve(new Response("bad", { status: 400 }));
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  const afterErr = new Headers();
+  applyCodexCacheRoutingHeaders(afterErr, "iva_sess_cache_1");
+  assert.equal(afterErr.get("session_id"), "iva_sess_cache_1");
+  assert.equal(afterErr.get("x-codex-turn-state"), null);
+});
 
 void test("codex sends every function tool with strict:false and leaves provider tools alone", async () => {
   const out = await codexProviderOptions().transformParams?.({
@@ -1604,6 +1443,96 @@ for (const [name, protocol, replay, stream = false] of [
       messages.find((message) => message.role === "tool")?.tool_call_id,
       "call_1",
     );
+  });
+}
+
+// #411: рассуждающая модель за custom/OpenRouter (DeepSeek в thinking mode) отвечает 400,
+// если рассуждение шага с инструментом не вернули. Возврат включает владелец флагом.
+for (const [name, flag] of [
+  ["custom", "CUSTOM_REPLAY_REASONING"],
+  ["openrouter", "OPENROUTER_REPLAY_REASONING"],
+] as const) {
+  void test(`#411: ${name} replays reasoning to a model that demands it once ${flag}=1`, async (t) => {
+    const provider = await loadReasoningProvider(name, undefined);
+    const previous = process.env[flag];
+    t.after(() => {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    });
+    const demanding = createOpenAICompatible({
+      name: "thinking-fixture",
+      baseURL: "https://provider.example/v1",
+      apiKey: "test-only",
+      fetch: (_input, init) => {
+        const body = JSON.parse(init?.body as string) as {
+          messages: { role: string; reasoning_content?: string }[];
+        };
+        const assistant = body.messages.find((m) => m.role === "assistant");
+        if (assistant && assistant.reasoning_content === undefined)
+          return Promise.resolve(
+            Response.json(
+              {
+                error: {
+                  message:
+                    "The `reasoning_content` in the thinking mode must be passed back to the API.",
+                  type: "invalid_request_error",
+                },
+              },
+              { status: 400 },
+            ),
+          );
+        const message = assistant
+          ? { role: "assistant", content: "3" }
+          : {
+              role: "assistant",
+              content: null,
+              reasoning_content: "сначала вызову add",
+              tool_calls: [
+                {
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "add", arguments: "{}" },
+                },
+              ],
+            };
+        return Promise.resolve(
+          Response.json({
+            id: "chatcmpl-1",
+            object: "chat.completion",
+            created: 0,
+            model: "thinking",
+            choices: [
+              {
+                index: 0,
+                message,
+                finish_reason: assistant ? "stop" : "tool_calls",
+              },
+            ],
+          }),
+        );
+      },
+    });
+    const turn = () =>
+      generateText({
+        model: provider.withReplayableReasoning(
+          demanding("thinking"),
+          provider.providerReplaysReasoning(name),
+        ),
+        prompt: "сложи",
+        tools: {
+          add: {
+            inputSchema: jsonSchema({ type: "object" }),
+            execute: () => ({ sum: 3 }),
+          },
+        },
+        stopWhen: stepCountIs(3),
+        maxRetries: 0,
+      });
+
+    delete process.env[flag];
+    await assert.rejects(turn(), /reasoning_content.*must be passed back/u);
+    process.env[flag] = "1";
+    assert.equal((await turn()).text, "3");
   });
 }
 
@@ -2340,20 +2269,7 @@ await test("codex без сессии: prompt_cache_key — один ID проц
 // generateText той же моделью, что ведёт ход; без стрима каждый пересказ получал 400 и сессия
 // росла до FatalError (отчёт 07.10.2026, Ива 0.4.12). Проверка на проводе: что уходит в
 // /responses и как SSE Responses API становится результатом generateText.
-const { compactMessages } = (await import(
-  new URL("../node_modules/eve/dist/src/harness/compaction.js", import.meta.url)
-    .href
-)) as {
-  compactMessages: (
-    messages: unknown[],
-    model: unknown,
-    config: Record<string, number>,
-    providerOptions?: unknown,
-    telemetry?: unknown,
-    headers?: unknown,
-    abortSignal?: unknown,
-  ) => Promise<unknown[] | null>;
-};
+// compactMessages imported from eve/core/compaction above.
 
 function codexSse(text: string): Response {
   const message = {
@@ -2601,117 +2517,4 @@ await test("codex: generateText с молчащим потоком обрыва�
   await waitForImmediate();
   await rejected;
   assert.equal(providerSignal?.aborted, true);
-});
-
-await test("opencode: при THINKING_EFFORT=max свёртка и lowReasoningProviderOptions шлют reasoning_effort=low, не max", async (t) => {
-  const opencode = await loadOpencodeProvider(
-    {
-      OPENCODE_API_KEY: "test-go-key",
-      OPENCODE_MODEL: "deepseek-v4.1-flash",
-      THINKING_EFFORT: "max",
-    },
-    "effort=max-compaction-low",
-  );
-  assert.equal(opencode.compatibleThinkingEffort, "xhigh");
-  assert.deepEqual(opencode.lowReasoningProviderOptions, {
-    openaiCompatible: { reasoningEffort: "low" },
-  });
-
-  const chatJson = (text: string) =>
-    new Response(
-      JSON.stringify({
-        id: "cmpl_1",
-        object: "chat.completion",
-        created: 1,
-        model: "deepseek-v4.1-flash",
-        choices: [
-          {
-            index: 0,
-            message: { role: "assistant", content: text },
-            finish_reason: "stop",
-          },
-        ],
-        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
-      }),
-      { headers: { "content-type": "application/json" } },
-    );
-
-  const bodies = captureRequests(t, [
-    () => chatJson("Короткий пересказ разговора."),
-    () => chatJson('{"ok":true}'),
-  ]);
-
-  const model = opencode.makeTextModel({
-    sessionId: "sess-low",
-    chatModelSeesImages: blindToImages,
-  });
-  const compacted = await compactMessages(
-    [
-      { role: "user", content: "подробности ".repeat(60) },
-      { role: "assistant", content: "ответ ".repeat(60) },
-      { role: "user", content: "итог" },
-    ],
-    model,
-    {
-      threshold: 100,
-      recentWindowTokens: 1,
-      summaryMaxOutputTokens: 8_192,
-      thresholdPercent: 0.7,
-    },
-  );
-  assert.ok(compacted !== null);
-  assert.equal(bodies.length, 1);
-  assert.equal(
-    bodies[0].reasoning_effort,
-    "low",
-    "свёртка на OpenCode Go шлёт low, не max и не xhigh",
-  );
-
-  // То же самое для ночного вызова через lowReasoningProviderOptions
-  await generateText({
-    model,
-    prompt: "ночной шаг",
-    maxRetries: 0,
-    providerOptions: opencode.lowReasoningProviderOptions,
-  });
-  assert.equal(bodies.length, 2);
-  assert.equal(bodies[1].reasoning_effort, "low");
-});
-
-await test("OpenCode Go без THINKING_EFFORT (toggle-only / без уровней) не шлёт lowReasoningProviderOptions", async () => {
-  const prevEffort = process.env.THINKING_EFFORT;
-  delete process.env.THINKING_EFFORT;
-  try {
-    const go = await loadOpencodeProvider(
-      { OPENCODE_MODEL: "mimo-v2.6-flash" },
-      "effort=none-toggle-only",
-    );
-    assert.equal(go.compatibleThinkingEffort, undefined);
-    assert.equal(go.lowReasoningProviderOptions, undefined);
-  } finally {
-    if (prevEffort !== undefined) process.env.THINKING_EFFORT = prevEffort;
-  }
-});
-
-await test("custom без CUSTOM_REASONING не подмешивает lowReasoningProviderOptions", async () => {
-  const saved = {
-    MODEL_PROVIDER: process.env.MODEL_PROVIDER,
-    CUSTOM_BASE_URL: process.env.CUSTOM_BASE_URL,
-    CUSTOM_MODEL: process.env.CUSTOM_MODEL,
-    CUSTOM_REASONING: process.env.CUSTOM_REASONING,
-  };
-  process.env.MODEL_PROVIDER = "custom";
-  process.env.CUSTOM_BASE_URL = "https://example.invalid/v1";
-  process.env.CUSTOM_MODEL = "my-model";
-  delete process.env.CUSTOM_REASONING;
-  try {
-    const specifier = "./provider.ts?provider=custom-low-check";
-    const custom = (await import(specifier)) as ProviderModule;
-    assert.equal(custom.lowReasoningProviderOptions, undefined);
-  } finally {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
 });

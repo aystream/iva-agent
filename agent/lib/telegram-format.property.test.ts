@@ -12,15 +12,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
-  BUTTON_COPY_TEXT_MAX_CHARS,
   BUTTON_DATA_MAX_BYTES,
   escHtml,
   htmlToPlain,
   mdToTelegramHtml,
   shortenButtonData,
   shortenButtonsData,
-  validateCopyTextButtons,
-  withButtonTypes,
 } from "./telegram-format.ts";
 
 const SEED = 20_260_818;
@@ -257,113 +254,5 @@ await test("сущность на границе 64 байт не рвётся: 
   assert.equal(
     shortenButtonData(`${"x".repeat(59)}&amp;хвост`),
     `${"x".repeat(59)}&amp;`,
-  );
-});
-
-await test("validateCopyTextButtons: убирает только copy_text вне 1..256 знаков, остальные кнопки целы", (t) => {
-  t.mock.method(console, "error", () => {});
-  const validText = "ssh user@host";
-  const exactMax = "a".repeat(BUTTON_COPY_TEXT_MAX_CHARS);
-  const tooLong = "b".repeat(BUTTON_COPY_TEXT_MAX_CHARS + 1);
-  const md = [
-    "Текст ответа.",
-    `<tg-button-row><tg-button type="copy_text" text="${validText}">Копировать</tg-button><tg-button type="copy_text" text="${tooLong}">Длинная</tg-button></tg-button-row>`,
-    `<tg-button-row><tg-button type="copy_text" text="">Пустая</tg-button></tg-button-row>`,
-    `<tg-button-row><tg-button type="copy_text" text="${exactMax}">Граница</tg-button><tg-button type="callback_data" data="Да">Да</tg-button></tg-button-row>`,
-  ].join("\n\n");
-
-  const out = validateCopyTextButtons(md);
-  assert.ok(out.includes(`text="${validText}"`), "валидная кнопка осталась");
-  assert.ok(out.includes(`text="${exactMax}"`), "ровно 256 знаков остаётся");
-  assert.ok(out.includes(`data="Да"`), "соседние кнопки целы");
-  assert.equal(out.includes(tooLong), false, "кнопка > 256 снята");
-  assert.equal(out.includes("Пустая"), false, "пустая кнопка снята");
-  assert.equal(
-    /<tg-button-row\b[^>]*>\s*<\/tg-button-row>/i.test(out),
-    false,
-    "опустевший ряд убран",
-  );
-});
-
-await test("validateCopyTextButtons: сохраняет команды с > и < (экранируя) и логирует отсутствующий text", (t) => {
-  const errors: string[] = [];
-  t.mock.method(console, "error", (msg: unknown) => {
-    errors.push(String(msg));
-  });
-  const cmd = "npm test 2>&1 | tail -n 20";
-  const withType = withButtonTypes(
-    `<tg-button-row><tg-button text="${cmd}">Команда</tg-button></tg-button-row>`,
-  );
-  assert.ok(withType.includes('type="copy_text"'));
-  const out = validateCopyTextButtons(withType);
-  assert.ok(out.includes('type="copy_text"'), "кнопка с > сохранена");
-  assert.ok(
-    out.includes('text="npm test 2&gt;&1 | tail -n 20"'),
-    "сырой > экранирован в &gt;",
-  );
-  assert.equal(errors.length, 0);
-
-  const awkCmd = "awk '{print $1}' log > top.txt && echo $$ && cat < in $& x";
-  const awkOut = validateCopyTextButtons(
-    `<tg-button-row><tg-button type="copy_text" text="${awkCmd}">Копировать</tg-button></tg-button-row>`,
-  );
-  assert.ok(
-    awkOut.includes(
-      "text=\"awk '{print $1}' log &gt; top.txt && echo $$ && cat &lt; in $& x\"",
-    ),
-    `команда со знаком $ и >/< не должна портиться: ${awkOut}`,
-  );
-
-  const malformed = validateCopyTextButtons(
-    `<tg-button-row><tg-button type="copy_text">Без атрибута</tg-button></tg-button-row>`,
-  );
-  assert.equal(malformed, "");
-  assert.ok(
-    errors.some((line) => line.includes("missing or malformed text attribute")),
-  );
-});
-
-await test(`validateCopyTextButtons: любая оставшаяся copy_text кнопка в пределах 1..256 (seed ${SEED})`, (t) => {
-  t.mock.method(console, "error", () => {});
-  fc.assert(
-    fc.property(
-      fc.array(
-        fc.constantFrom(
-          "a",
-          "b",
-          "1",
-          " ",
-          ">",
-          "<",
-          "&amp;",
-          "&gt;",
-          "😀",
-          "$1",
-          "$$",
-          "$&",
-          "$'",
-        ),
-        { minLength: 0, maxLength: 260 },
-      ),
-      (parts) => {
-        const raw = parts.join("");
-        const decoded = raw.replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-        const md = `<tg-button-row><tg-button type="copy_text" text="${raw}">Copy</tg-button></tg-button-row>`;
-        const out = validateCopyTextButtons(md);
-        const kept = out.includes('type="copy_text"');
-        assert.equal(
-          kept,
-          decoded.length >= 1 && decoded.length <= BUTTON_COPY_TEXT_MAX_CHARS,
-        );
-        if (kept) {
-          const expectedAttr = raw.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-          assert.ok(
-            out.includes(`text="${expectedAttr}"`),
-            `знаки $ не должны портить значение атрибута: ${out}`,
-          );
-        }
-      },
-    ),
-    { seed: SEED, numRuns: 300 },
   );
 });

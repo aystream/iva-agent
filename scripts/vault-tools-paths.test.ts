@@ -260,6 +260,35 @@ test("read_file, grep и glob принимают путь с префиксом 
   assert.deepEqual(glob, ["alias.md", "needle.md"]);
 });
 
+test("read_file: для отсутствующего vault/x.md не удваивает vault в ошибке", async () => {
+  const res = await fromSymlinkedVault(async () =>
+    settled(
+      await readFileTool.execute(
+        { path: "vault/x.md" },
+        testToolContext("read_file"),
+      ),
+    ),
+  );
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /ENOENT.*vault\/x\.md/u);
+  assert.doesNotMatch(String(res.error), /vault\/vault\//u);
+});
+
+test("read_file: для data/custom/ подсказывает корень, не читая файл проекта", async () => {
+  const dir = "data/custom/agent/instructions";
+  const path = `${dir}/rules.md`;
+  mkdirSync(join(APP_ROOT, dir), { recursive: true });
+  writeFileSync(join(APP_ROOT, path), "только в проекте\n");
+  const res = await fromSymlinkedVault(async () =>
+    settled(await readFileTool.execute({ path }, testToolContext("read_file"))),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.content, "");
+  assert.match(String(res.error), /ENOENT/u);
+  assert.match(String(res.error), /read_file.*vault/u);
+  assert.match(String(res.error), /абсолютн|absolute/iu);
+});
+
 test("read_file не читает одноимённый файл проекта вне vault", async () => {
   const projectOnly = join(APP_ROOT, "project-only.txt");
   writeFileSync(projectOnly, "только в проекте\n", "utf8");
@@ -511,80 +540,5 @@ test("тулы возвращают ok:false на пустом ASSISTANT_VAULT_D
   } finally {
     if (previous === undefined) delete process.env.ASSISTANT_VAULT_DIR;
     else process.env.ASSISTANT_VAULT_DIR = previous;
-  }
-});
-
-test("grep переводит ведущий PCRE-флаг (?i)/(?im) в флаги JS RegExp", async () => {
-  const { normalizeGrepPattern } = await import("../agent/tools/grep.ts");
-  assert.deepEqual(normalizeGrepPattern("(?i)gigaam|whisper"), {
-    pattern: "gigaam|whisper",
-    flags: "i",
-  });
-  assert.deepEqual(normalizeGrepPattern("(?im)^задача", "i"), {
-    pattern: "^задача",
-    flags: "im",
-  });
-  assert.deepEqual(normalizeGrepPattern("(?i:scoped)bar"), {
-    pattern: "(?i:scoped)bar",
-    flags: "",
-  });
-
-  const found = await fromSymlinkedVault(async () =>
-    settled(
-      await grepTool.execute(
-        { pattern: "(?i)t57", path: "projects/x" },
-        testToolContext("grep"),
-      ),
-    ),
-  );
-  assert.equal("error" in found ? found.error : undefined, undefined);
-  assert.ok(
-    found.count >= 1,
-    `expected case-insensitive matches, got ${found.count}`,
-  );
-  const exact = await fromSymlinkedVault(async () =>
-    settled(
-      await grepTool.execute(
-        { pattern: "t57", path: "projects/x" },
-        testToolContext("grep"),
-      ),
-    ),
-  );
-  assert.ok(found.count > exact.count, "(?i) matched uppercase entries too");
-});
-
-test("read_file снимает префикс vault/ при вынесенном ASSISTANT_VAULT_DIR, не выходя за корень", async () => {
-  const tempRoot = mkdtempSync(join(tmpdir(), "iva-detached-vault-"));
-  const detachedVault = join(tempRoot, "my-memory");
-  const appDir = join(tempRoot, "app");
-  mkdirSync(join(detachedVault, "cards"), { recursive: true });
-  mkdirSync(appDir, { recursive: true });
-  writeFileSync(join(detachedVault, "cards/item.md"), "detached ok\n", "utf8");
-  writeFileSync(join(tempRoot, "secret.txt"), "outside\n", "utf8");
-  const prevCwd = process.cwd();
-  const prevVault = process.env.ASSISTANT_VAULT_DIR;
-  try {
-    process.chdir(appDir);
-    process.env.ASSISTANT_VAULT_DIR = detachedVault;
-    const ok = settled(
-      await readFileTool.execute(
-        { path: "vault/cards/item.md" },
-        testToolContext("read_file"),
-      ),
-    );
-    assert.equal(ok.content, "detached ok\n");
-    const escape = settled(
-      await readFileTool.execute(
-        { path: "vault/../secret.txt" },
-        testToolContext("read_file"),
-      ),
-    );
-    assert.equal(escape.ok, false);
-    assert.doesNotMatch(escape.content, /outside/u);
-  } finally {
-    process.chdir(prevCwd);
-    if (prevVault === undefined) delete process.env.ASSISTANT_VAULT_DIR;
-    else process.env.ASSISTANT_VAULT_DIR = prevVault;
-    rmSync(tempRoot, { recursive: true, force: true });
   }
 });

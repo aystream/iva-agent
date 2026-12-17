@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/FirstInstall.tla (CompletedBeforeUpdate, CompletedClearsMarker, RefusedOccupied, SafeDestination, SetupOwnsLock, VersionedUsesUpdater)
 import assert from "node:assert/strict";
 import {
   execFileSync,
@@ -32,9 +33,11 @@ import {
 import { tempDir } from "./fixtures/temp-dir.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const PYTHON = execFileSync("sh", ["-c", "command -v python3"], {
-  encoding: "utf8",
-}).trim();
+const PYTHON = execFileSync(
+  "python3",
+  ["-c", "import sys; print(sys.executable)"],
+  { encoding: "utf8" },
+).trim();
 const RUN_IN_TTY = `import os,pty,select,signal,sys,time
 pid, fd = pty.fork()
 if pid == 0:
@@ -506,6 +509,7 @@ chmodSync(RECORDER_PATH, 0o755);
 // the network. A test suite must not run either.
 for (const name of [
   "loginctl",
+  "flock",
   "uv",
   "dpkg",
   "gh",
@@ -920,7 +924,7 @@ for (const os of ["Linux", "Darwin"]) {
     assert.equal(second.status, 0, second.stdout + second.stderr);
     const calls = world.calls(callsPath);
     assert.match(second.stdout, /Continuing first installation/u);
-    assert.match(second.stdout, /Provider \(1\/2\/3\/4\/5\/6\)/u);
+    assert.match(second.stdout, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u);
     assert.doesNotMatch(calls, /^iva update$|^npm ci$/mu);
     // Adding .env changes a build input; dependencies are still reusable.
     assert.match(calls, /^npm exec -- eve build$/mu);
@@ -1016,7 +1020,7 @@ void test("an explicit configured checkout asks only whether to reconfigure", (t
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /Reconfigure from scratch\?/u);
-  assert.doesNotMatch(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\)/u);
+  assert.doesNotMatch(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u);
 });
 
 void test("the installer takes Russian from the supplied env file", (t) => {
@@ -1071,7 +1075,7 @@ void test("an unfinished checkout resumes first installation from the downloaded
     },
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\)/u);
+  assert.match(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u);
   assert.doesNotMatch(world.calls(), /^iva update$/mu);
   assert.match(world.calls(), /^iva _activate-units$/mu);
   assert.equal(existsSync(join(world.install, ".iva-installed")), true);
@@ -1098,7 +1102,7 @@ void test("deferred setup finishes explicitly through the first-install wizard",
   assert.doesNotMatch(calls, /^iva update$|^npm ci$/mu);
   assert.match(calls, /^iva _activate-units$/mu);
   assert.doesNotMatch(result.stdout, /Reconfigure from scratch\?/u);
-  assert.match(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\)/u);
+  assert.match(result.stdout, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u);
   assert.equal(
     readFileSync(join(world.install, ".iva-installed"), "utf8"),
     "autostart=true\n",
@@ -1152,7 +1156,7 @@ try:
             if b'current/default' in output and b'LANG_SENT' not in output:
                 os.write(fd, b'1\\n')
                 output += b'LANG_SENT'
-            if (b'Reconfigure from scratch?' in output or b'Provider (1/2/3/4/5/6)' in output) and not dropped:
+            if (b'Reconfigure from scratch?' in output or b'Provider (1/2/3/4/5/6/7)' in output) and not dropped:
                 dropped = True
                 deadline = time.monotonic() + 2
                 if mode == 'signal':
@@ -2876,13 +2880,41 @@ void test("updater GWS path rejects corrupt bytes before npm and removes its dow
 
 void test("Darwin installer uses brew and launchd without swap or linger", (t) => {
   const world = createWorld(t);
-  const result = world.run({ env: { IVA_TEST_OS: "Darwin" } });
+  const result = world.run({
+    env: {
+      IVA_TEST_OS: "Darwin",
+      IVA_TEST_MISSING_COMMANDS:
+        "/usr/bin/lockf /opt/homebrew/bin/flock /usr/local/bin/flock",
+    },
+  });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /brew install flock/u);
   assert.match(world.calls(), /launchctl print gui\//u);
   assert.doesNotMatch(world.calls(), /loginctl|swapon|mkswap|apt-get|dnf/u);
   assert.match(result.stdout, /iva logs -f/u);
   assert.match(result.stdout, /Mac is on, awake/u);
 });
+
+void test("Darwin installer warns but continues without lockf or flock", (t) => {
+  const world = createWorld(t);
+  writeFileSync(join(world.install, ".env"), MINIMAL_ENV);
+  const result = world.run({
+    env: {
+      IVA_TEST_OS: "Darwin",
+      IVA_TEST_MISSING_COMMANDS:
+        "/usr/bin/lockf /opt/homebrew/bin/flock /usr/local/bin/flock flock",
+    },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /! .*brew install flock/u);
+  assert.doesNotMatch(
+    result.stdout,
+    /Bot enabled and online|The bot is ready/u,
+  );
+  assert.match(world.calls(), /^iva _activate-units$/mu);
+  assert.doesNotMatch(world.calls(), /brew install flock|curl -s --config -/u);
+});
+
 void test("Darwin installer stops without a GUI login or Homebrew", (t) => {
   for (const env of [
     { IVA_TEST_OS: "Darwin", IVA_TEST_GUI: "0", IVA_TEST_MISSING_COMMANDS: "" },

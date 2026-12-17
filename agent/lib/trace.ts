@@ -663,6 +663,56 @@ export function traceInboundOutcome(
 }
 
 /**
+ * Шов Inbound media: вложение не удалось скачать после повторов или постоянного отказа.
+ * Пишется напрямую (не через emitInScope): если повторы шли ровно по потолку окна,
+ * временный scope мог уже истечь, а ключ апдейта известен из raw или переданного turn.
+ */
+export type InboundMediaFailureData = {
+  readonly tag: string;
+  readonly fileId: string;
+  readonly stage: "getFile" | "download" | "budget" | "process";
+  readonly attempts: number;
+  readonly transient: boolean;
+  readonly timedOut: boolean;
+  readonly status?: number;
+  readonly reason: string;
+  readonly ms: number;
+  readonly budgetMs: number;
+};
+
+export function traceInboundMediaFailed(
+  target: {
+    readonly turn?: string;
+    readonly raw?: { readonly chat?: unknown; readonly message_id?: unknown };
+  },
+  data: InboundMediaFailureData,
+): void {
+  emit(() => {
+    const scope = activeScope();
+    const chat = isRecord(target.raw?.chat) ? target.raw.chat : null;
+    const chatId = chat?.id;
+    const messageId = target.raw?.message_id;
+    const turn =
+      target.turn ||
+      scope?.turn ||
+      (chatId !== undefined && messageId !== undefined
+        ? traceUpdateKey(chatId, messageId)
+        : "");
+    return {
+      kind: "inbound",
+      name: "media.failed",
+      turn,
+      session: scope?.session ?? "",
+      source: scope?.source ?? "telegram",
+      data: {
+        ...data,
+        reason: capTraceString(data.reason, 300),
+      },
+    };
+  });
+}
+
+/**
  * Шов inbound-Gate: вердикт санитайзера входа. Пишется ТОЛЬКО внутри хода (emitInScope),
  * потому что сам гейт про ходы ничего не знает.
  *
@@ -691,102 +741,6 @@ export function traceInboundGate(
       flags: [...verdict.flags],
       truncatedChars: verdict.truncatedChars,
       chars,
-    },
-  }));
-}
-
-/**
- * Шов авто-памяти (ephemeralContext): фиксирует факт срабатывания, число карточек,
- * пути и метрики релевантности без снипетов и текста карточек.
- */
-export function traceAutoMemory(meta: {
-  readonly status: "injected" | "empty" | "timeout" | "error";
-  readonly elapsedMs: number;
-  readonly hits: readonly {
-    readonly file: string;
-    readonly coverage?: number;
-    readonly minMatchedDf?: number;
-    readonly titleMatch?: boolean;
-  }[];
-}): void {
-  emitInScope((scope) => ({
-    kind: "memory",
-    name: "auto-memory",
-    turn: scope.turn,
-    session: scope.session,
-    source: scope.source,
-    data: {
-      status: meta.status,
-      elapsedMs: Math.max(0, Math.round(meta.elapsedMs)),
-      hitCount: meta.hits.length,
-      files: meta.hits.map((hit) => hit.file),
-      hits: meta.hits.map((hit) => ({
-        file: hit.file,
-        ...(hit.coverage !== undefined
-          ? { coverage: Number(hit.coverage.toFixed(3)) }
-          : {}),
-        ...(hit.minMatchedDf !== undefined
-          ? { minMatchedDf: hit.minMatchedDf }
-          : {}),
-        ...(hit.titleMatch !== undefined ? { titleMatch: hit.titleMatch } : {}),
-      })),
-    },
-  }));
-}
-
-/**
- * Обратная связь модели по тегу `<memory-used>`: какие из подмешанных карточек реально
- * пригодились в ответе (только пути и счётчик, без текста и снипетов).
- */
-export function traceAutoMemoryUsed(
-  used: readonly string[],
-  scopeOverride?: Partial<TraceScope>,
-): void {
-  const data = {
-    used: [...used],
-    usedCount: used.length,
-    empty: used.length === 0,
-  };
-  if (scopeOverride?.turn || scopeOverride?.session) {
-    emit(() => ({
-      kind: "memory",
-      name: "auto-memory-used",
-      turn: scopeOverride.turn,
-      session: scopeOverride.session,
-      source: scopeOverride.source ?? "telegram",
-      data,
-    }));
-    return;
-  }
-  emitInScope((scope) => ({
-    kind: "memory",
-    name: "auto-memory-used",
-    turn: scope.turn,
-    session: scope.session,
-    source: scope.source,
-    data,
-  }));
-}
-
-/** Фиксирует попытку ответа эмодзи-реакцией (`setMessageReaction`) вместо текстового сообщения. */
-export function traceOutboxReaction(
-  scope: TraceScope,
-  meta: {
-    readonly emoji: string;
-    readonly ok: boolean;
-    readonly error?: string;
-  },
-): void {
-  emit(() => ({
-    kind: "outbox",
-    name: "reaction",
-    turn: scope.turn,
-    session: scope.session,
-    source: scope.source,
-    data: {
-      emoji: meta.emoji,
-      ok: meta.ok,
-      ...(meta.error ? { error: meta.error } : {}),
     },
   }));
 }

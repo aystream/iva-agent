@@ -30,14 +30,18 @@
 // и голым node (cron → scripts/lib/telegram-send.ts), где «./x.js» → «./x.ts» никто
 // не переписывает.
 import { scanOutbound } from "./security-gate.ts";
-import { traceAutoMemoryUsed, traceOutboundGate } from "./trace.ts";
-import { parseTelegramDirectives } from "./telegram-delivery.ts";
+import {
+  transformOutboundText,
+  type OutboundTextContext,
+  type OutboundTextMode,
+  type OutboundTextPath,
+} from "./outbound-text.ts";
+import { traceOutboundGate } from "./trace.ts";
 import {
   hasRichButtons,
   htmlToPlain,
   needsRichMessage,
   shortenButtonsData,
-  validateCopyTextButtons,
   withButtonTypes,
   toTelegramHtmlChunks,
 } from "./telegram-format.ts";
@@ -105,10 +109,14 @@ export type NoticeSend = ((text: string) => Promise<unknown>) & {
 
 export function noticeSender(
   send: (text: string) => Promise<unknown>,
+  outbound: OutboundTextContext = { path: "notice", mode: "plain" },
 ): NoticeSend {
-  return Object.assign((text: string) => send(redactNotice(text)), {
-    gated: "outbound" as const,
-  });
+  return Object.assign(
+    async (text: string) => send(redactNotice(await transformOutboundText(text, outbound))),
+    {
+      gated: "outbound" as const,
+    },
+  );
 }
 
 // Rich-путь рендерит нативно то, чего parse_mode=HTML не умеет. Любой отказ —
@@ -124,7 +132,7 @@ async function sendRichFirst(
   if (!transport.sendRich || !(alwaysRich || needsRichMessage(text)))
     return false;
   const rich = await transport.sendRich(
-    validateCopyTextButtons(shortenButtonsData(withButtonTypes(text))),
+    shortenButtonsData(withButtonTypes(text)),
   );
   if (rich.ok) {
     result.delivered = 1;
@@ -225,20 +233,28 @@ export async function sendThroughOutbox(
   {
     limit = 4096,
     alwaysRich = false,
-  }: { limit?: number; alwaysRich?: boolean } = {},
+    outboundPath = "chat",
+    outboundMode,
+    outboundTransformed = false,
+  }: {
+    limit?: number;
+    alwaysRich?: boolean;
+    outboundPath?: OutboundTextPath;
+    outboundMode?: OutboundTextMode;
+    /** Вложенный шов (failureSender через noticeSender) уже провёл текст через плагин. */
+    outboundTransformed?: boolean;
+  } = {},
 ): Promise<OutboxResult> {
-  if (typeof message !== "string") {
-    throw new TypeError("Outbox message must be a string");
-  }
-  // Вырезаем служебные теги (<memory-used>, <telegram-reaction>, <!-- iva:silent -->)
-  // на самом шве, чтобы они не могли просочиться ни через один путь доставки (включая cron/brief).
-  const directives = parseTelegramDirectives(message);
-  if (directives.memoryUsed !== null) {
-    traceAutoMemoryUsed(directives.memoryUsed);
-  }
-  const cleaned = directives.text || directives.reaction || "";
-  // Гейт идёт по всему ответу, HTML виджетов включительно: секрет не уедет и в пузыре.
-  const text = redactNotice(cleaned);
+  // Сначала доверенный плагин, затем гейт по всему ответу, HTML виджетов включительно:
+  // секрет не уедет и в пузыре, а результат преобразования проверен как исходный текст.
+  const outbound: OutboundTextContext = {
+    path: outboundPath,
+    mode: outboundMode ?? (alwaysRich || transport.sendRich ? "rich" : "html"),
+  };
+  const transformed = outboundTransformed
+    ? message
+    : await transformOutboundText(message, outbound);
+  const text = redactNotice(transformed);
 
   const result: OutboxResult = {
     ok: true,
@@ -309,8 +325,10 @@ export type StatusAck =
 const STATUS_LIMIT = 4096;
 
 // Сообщение-статус одно: берём первый чанк конвертера. Пустая отрисовка — не отправляем.
-function statusHtml(text: string): string {
-  const gated = redactNotice(text);
+async function statusHtml(text: string): Promise<string> {
+  const gated = redactNotice(
+    await transformOutboundText(text, { path: "status", mode: "html" }),
+  );
   return toTelegramHtmlChunks(gated, STATUS_LIMIT)[0] ?? "";
 }
 
@@ -351,7 +369,7 @@ async function sendStatusBody(
   call: (body: string, mode: "html" | "plain") => Promise<StatusReply>,
   edit: boolean,
 ): Promise<StatusAck> {
-  const html = statusHtml(text);
+  const html = await statusHtml(text);
   if (!html) return { kind: "error", error: "empty rendering", unsent: true };
   try {
     const reply = await call(html, "html");

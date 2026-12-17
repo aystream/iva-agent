@@ -32,9 +32,12 @@ import re
 import stat
 import sys
 import tempfile
+from copy import copy
+from functools import wraps
 from pathlib import Path
 
 SESSION_NAME = "telegram-userbot.session"
+_UNREADABLE_BLOCK = "[rich_message: неподдерживаемый блок]"
 
 
 def _fail(msg: str) -> None:
@@ -167,52 +170,34 @@ def _configure_media_roots(runtime) -> None:
             client.download_media = download
 
 
-# Curated tool subset for TELEGRAM_EXPOSED_TOOLS=core: daily read/search,
-# contact lookup, forum topics, media download, and messaging/corrections
-# without exposing rarely used admin tools.
-CORE_EXPOSED_TOOLS = frozenset({
-    "get_me",
-    "list_accounts",
-    "list_chats",
-    "list_folders",
-    "get_chats",
-    "get_chat",
-    "list_topics",
-    "list_messages",
-    "get_messages",
-    "get_history",
-    "get_message_context",
-    "get_message_link",
-    "search_messages",
-    "search_global",
-    "search_contacts",
-    "get_direct_chat_by_contact",
-    "resolve_username",
-    "get_media_info",
-    "download_media",
-    "send_message",
-    "reply_to_message",
-    "edit_message",
-    "delete_message",
-    "send_file",
-    "send_voice",
-    "forward_message",
-    "forward_messages",
-    "mark_as_read",
-})
+def _rich_text(node) -> str:
+    """Telethon nests styled text, concatenates inline runs and stacks blocks."""
+    if isinstance(node, str):
+        return node
+    runs = getattr(node, "texts", None)
+    if isinstance(runs, (list, tuple)):
+        return "".join(map(_rich_text, runs))
+    if hasattr(node, "text"):
+        text = _rich_text(node.text)
+        url = getattr(node, "url", None)
+        return f"{text} ({url})" if url and url != text else text
+    children = getattr(node, "blocks", None) or getattr(node, "items", None)
+    if isinstance(children, (list, tuple)) and children:
+        return "\n".join(map(_rich_text, children))
+    return _UNREADABLE_BLOCK
 
 
-def _prune_to_core_tools(mcp) -> list[str]:
-    """Prune tools outside CORE_EXPOSED_TOOLS when TELEGRAM_EXPOSED_TOOLS=core."""
-    import asyncio
+def _with_rich_message(format_message):
+    """Keep upstream sanitization and metadata without editing the original message."""
+    @wraps(format_message)
+    def format_rich(msg):
+        rich = getattr(msg, "rich_message", None)
+        if rich is not None and not getattr(msg, "message", None):
+            msg = copy(msg)
+            msg.message = _rich_text(rich).strip() or _UNREADABLE_BLOCK
+        return format_message(msg)
 
-    tools = asyncio.run(mcp.list_tools())
-    removed = []
-    for tool in tools:
-        if tool.name not in CORE_EXPOSED_TOOLS:
-            mcp.remove_tool(tool.name)
-            removed.append(tool.name)
-    return removed
+    return format_rich
 
 
 def main() -> None:
@@ -239,19 +224,17 @@ def main() -> None:
     from telegram_mcp.runtime import mcp, clients, get_client, _apply_exposed_tools_mode
     _configure_media_roots(runtime)
     import telegram_mcp.tools  # noqa: F401 — registers all tools with `mcp`
+    from telegram_mcp.tools import messages
 
-    # Honor TELEGRAM_EXPOSED_TOOLS ("all" | "read-only" | "core"). Upstream knows
-    # "all" and "read-only"; "core" keeps the curated daily read/send subset so the
-    # model does not navigate 60+ rarely used tools.
-    exposed_mode = (os.getenv("TELEGRAM_EXPOSED_TOOLS") or "all").strip().lower()
-    if exposed_mode == "core":
-        removed = _prune_to_core_tools(mcp)
-        if removed:
-            print(f"telegram-userbot: core mode, pruned {len(removed)} rarely used tools", file=sys.stderr)
-    else:
-        removed = _apply_exposed_tools_mode(mcp)
-        if removed:
-            print(f"telegram-userbot: read-only mode, pruned {len(removed)} write tools", file=sys.stderr)
+    # Remove when upstream reads rich_message in get_messages and get_history (#398).
+    messages.format_message_line = _with_rich_message(messages.format_message_line)
+    messages.message_to_dict = _with_rich_message(messages.message_to_dict)
+
+    # Honor TELEGRAM_EXPOSED_TOOLS (e.g. "read-only"); upstream normally does this in
+    # its runner, which we bypass. Default "all".
+    removed = _apply_exposed_tools_mode(mcp)
+    if removed:
+        print(f"telegram-userbot: read-only mode, pruned {len(removed)} write tools", file=sys.stderr)
 
     print(f"telegram-userbot: аккаунты: {', '.join(clients)}", file=sys.stderr)
 
@@ -297,13 +280,7 @@ def main() -> None:
     async def amain() -> None:
         from tool_contracts import install_tool_contracts
 
-        repaired = await install_tool_contracts(
-            mcp,
-            vars(telegram_mcp.tools),
-            get_client,
-            output_dir=_data_dir() / "userbot-files" / "outputs",
-            require_cap_header=True,
-        )
+        repaired = await install_tool_contracts(mcp, vars(telegram_mcp.tools), get_client)
         print(
             f"telegram-userbot: nullable signatures repaired for {len(repaired['nullable'])} tools",
             file=sys.stderr,

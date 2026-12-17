@@ -5,6 +5,11 @@
 //
 // Модуль намеренно не знает про eve: канал (agent/channels/telegram.ts) остаётся
 // адаптером и приносит сюда только эффекты, поэтому пайплайн проверяется голым node.
+import {
+  parsePeerBotOrigin,
+  TELEGRAM_PEER_BOT_FROM_FIELD,
+  type PeerBotOrigin,
+} from "../../packages/telegram-bots/index.ts";
 import { tr } from "./i18n.ts";
 import { hasInboundAttackSignal, sanitizeInbound } from "./security-gate.ts";
 import { allowedTelegramUsers } from "./telegram-allowlist.ts";
@@ -13,7 +18,9 @@ import {
   injectionWarning,
 } from "./telegram-gate-notice.ts";
 import {
+  createTelegramMediaBudget,
   processMediaPart,
+  type TelegramMediaBudget,
   type TelegramMediaEffects,
 } from "./telegram-media.ts";
 import {
@@ -62,6 +69,11 @@ export type TelegramInboundMessage = {
   readonly text: string;
 };
 
+export type TelegramAuthMessage = Pick<
+  TelegramInboundMessage,
+  "chat" | "from" | "messageId" | "messageThreadId"
+>;
+
 export type TelegramInboundAuth = {
   attributes: Record<string, string>;
   authenticator: string;
@@ -73,11 +85,14 @@ export type TelegramInboundAuth = {
 export type TelegramInboundTurn = {
   auth: TelegramInboundAuth | null;
   context?: string[];
-  ephemeralContext?: string[];
 };
 
 export type TelegramInboundEffects = TelegramMediaEffects & {
+  readonly botId?: string;
+  readonly selfBotId?: string;
   readonly botUsername?: string;
+  readonly colleaguesEnabled?: boolean;
+  readonly peerBotIds?: ReadonlySet<string>;
   readonly startTyping: () => Promise<unknown>;
   // Апдейт наш и дальше идёт медленная работа (медиа, провайдеры, гейт) —
   // канал успевает показать статус до неё.
@@ -88,8 +103,6 @@ export type TelegramInboundEffects = TelegramMediaEffects & {
   readonly consumeCancelledMark: () => boolean;
   // Снимок до занятия чата этим сообщением, сохраняется при завершении прошлого хода.
   readonly receivedDuringTurn?: boolean;
-  // Авто-подмешивание релевантных карточек из vault в ephemeral user-контекст хода.
-  readonly recallMemory?: (text: string) => Promise<string | null>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -167,6 +180,34 @@ function forwardLabel(raw: TelegramRawMessage): string | null {
   return FORWARD_PLAIN;
 }
 
+// Реквизиты относятся к исходному посту, а не к сообщению с пересылкой.
+function mediaForwardLabel(
+  raw: TelegramRawMessage,
+  label = forwardLabel(raw),
+): string | null {
+  const origin = asRecord(raw.forward_origin);
+  if (!label || origin?.type !== "channel") return label;
+  const username = asRecord(origin.chat)?.username;
+  const { message_id: id, date } = origin;
+  const fields = [label];
+  if (
+    typeof username === "string" &&
+    /^[A-Za-z0-9_]+$/u.test(username) &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0
+  ) {
+    fields.push(`https://t.me/${username}/${id}`);
+  }
+  if (typeof date === "number" && date > 0) {
+    const published = new Date(date * 1000).toJSON();
+    if (published) fields.push(published);
+  }
+  const author = forwardIdentifier(origin.author_signature);
+  if (author) fields.push(`author: ${author}`);
+  return fields.join(" ");
+}
+
 type TelegramLocation = {
   readonly latitude: number;
   readonly longitude: number;
@@ -225,10 +266,32 @@ function mentionsBot(text: string, bot?: string): boolean {
   ).test(text);
 }
 
-function shouldDispatch(msg: TelegramInboundMessage, bot?: string): boolean {
+export function isExplicitlyAddressedInGroup(
+  msg: Pick<TelegramInboundMessage, "text" | "caption" | "replyToMessage">,
+  bot?: string,
+): boolean {
+  const text: string = msg.text || msg.caption || "";
+  return (
+    msg.replyToMessage?.from?.isBot === true ||
+    isBotCommand(text, bot) ||
+    mentionsBot(text, bot)
+  );
+}
+
+function shouldDispatch(
+  msg: TelegramInboundMessage,
+  bot?: string,
+  allowUnaddressedGroup = false,
+): boolean {
   if (msg.from?.isBot === true || msg.chat.type === "channel") return false;
   const text: string = msg.text || msg.caption || "";
   if (!(text.trim().length > 0 || msg.attachments.length > 0)) return false;
+  if (
+    allowUnaddressedGroup &&
+    (msg.chat.type === "group" || msg.chat.type === "supergroup")
+  ) {
+    return true;
+  }
   return (
     msg.chat.type === "private" ||
     msg.replyToMessage?.from?.isBot === true ||
@@ -239,14 +302,22 @@ function shouldDispatch(msg: TelegramInboundMessage, bot?: string): boolean {
 
 // Для медиа text/attachments пусты (eve не парсит голос/видео в attachments),
 // поэтому обычный shouldDispatch их всегда отбрасывает (строка с проверкой длины).
-// Фильтруем по чату: личка — всегда; группа/супергруппа — только реплай боту,
-// команда или @упоминание в подписи. Иначе в группе чужой голос ушёл бы в Deepgram.
+// Фильтруем по чату: личка — всегда; группа/супергруппа — при выключенных коллегах
+// только реплай боту, команда или @упоминание в подписи; при включённых коллегах
+// каждый бот в группе получает сообщение и решает сам, отвечать ли.
 function shouldDispatchMedia(
   msg: TelegramInboundMessage,
   bot?: string,
+  allowUnaddressedGroup = false,
 ): boolean {
   if (msg.from?.isBot === true || msg.chat.type === "channel") return false;
   if (msg.chat.type === "private") return true;
+  if (
+    allowUnaddressedGroup &&
+    (msg.chat.type === "group" || msg.chat.type === "supergroup")
+  ) {
+    return true;
+  }
   const caption: string = msg.caption || "";
   return (
     msg.replyToMessage?.from?.isBot === true ||
@@ -311,8 +382,54 @@ function digestRequest(msg: TelegramInboundMessage): string {
       );
 }
 
+// Ответ на чужое или пересланное сообщение несёт недоверенный текст в личном ходе (ADR-0039).
+function isForeignOrForwardedReply(
+  raw: TelegramRawMessage,
+  ownerUserId: string | undefined,
+  ownBotId: string | undefined,
+): boolean {
+  const reply = asRecord(raw.reply_to_message);
+  if (!reply) return false;
+  if (
+    reply.forward_origin !== undefined ||
+    reply.forward_from !== undefined ||
+    reply.forward_from_chat !== undefined ||
+    reply.sender_chat !== undefined
+  ) {
+    return true;
+  }
+  const from = asRecord(reply.from);
+  if (!from) return true;
+  const fromId = asScalarText(from.id);
+  if (ownBotId !== undefined && from.is_bot === true && fromId === ownBotId) {
+    return false;
+  }
+  if (
+    ownerUserId !== undefined &&
+    from.is_bot !== true &&
+    fromId === ownerUserId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasForwardedOrigin(raw: TelegramRawMessage): boolean {
+  return (
+    forwardLabel(raw) !== null ||
+    raw.forward_origin !== undefined ||
+    raw.forward_from !== undefined ||
+    raw.forward_from_chat !== undefined
+  );
+}
+
 // Воспроизводит дефолтный auth-контекст eve для Telegram-актора.
-function buildAuth(msg: TelegramInboundMessage): TelegramInboundAuth | null {
+export function buildAuth(
+  msg: TelegramAuthMessage,
+  botId?: string,
+  peerOrigin?: PeerBotOrigin | null,
+  untrustedSource = false,
+): TelegramInboundAuth | null {
   const u = msg.from;
   if (!u) return null;
   const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
@@ -322,10 +439,14 @@ function buildAuth(msg: TelegramInboundMessage): TelegramInboundAuth | null {
     message_id: msg.messageId,
     user_id: u.id,
   };
+  if (botId !== undefined && botId.length > 0) attributes.bot_id = botId;
+  if (peerOrigin) attributes.peer_bot_id = peerOrigin.botId;
   if (msg.chat.title !== undefined) attributes.chat_title = msg.chat.title;
   if (msg.messageThreadId !== undefined)
     attributes.message_thread_id = String(msg.messageThreadId);
   if (u.username !== undefined) attributes.username = u.username;
+  if (untrustedSource) attributes.untrusted_source = "true";
+  if (!u.isBot && !peerOrigin) attributes.iva_session_limit_auto_continue = "1";
   return {
     attributes,
     authenticator: "telegram-webhook",
@@ -333,7 +454,7 @@ function buildAuth(msg: TelegramInboundMessage): TelegramInboundAuth | null {
     principalId: isGroup
       ? `telegram:${msg.chat.id}:${u.id}`
       : `telegram:${u.id}`,
-    principalType: u.isBot ? "service" : "user",
+    principalType: u.isBot || peerOrigin ? "service" : "user",
   };
 }
 
@@ -489,6 +610,7 @@ function logInboundFindings(
 type CarrierTextEntries = {
   readonly entries: string[];
   readonly flagged: boolean;
+  readonly attackFlagged: boolean;
 };
 
 function dailyMessageText(text: string, raw: TelegramRawMessage): string {
@@ -506,32 +628,38 @@ function carrierTextEntries(
   text: string,
   label: string | null,
   raw: TelegramRawMessage,
+  recordDaily = true,
 ): CarrierTextEntries {
   const userText = text.trim();
-  if (!userText) return { entries: [], flagged: false };
+  if (!userText) return { entries: [], flagged: false, attackFlagged: false };
   const labelled = label === null ? userText : `${label}\n${userText}`;
   const dailyText = dailyMessageText(userText, raw);
-  const dailyPath = appendDaily(
-    "[text]",
-    label === null ? dailyText : `${label}\n${dailyText}`,
-  );
+  const dailyPath = recordDaily
+    ? appendDaily(
+        "[text]",
+        label === null ? dailyText : `${label}\n${dailyText}`,
+      )
+    : undefined;
   const sanitized = sanitizeInbound(labelled);
   const flagged = logInboundFindings(sanitized);
+  const attackFlagged = sanitized.blocked || hasInboundAttackSignal(sanitized);
   return {
     entries: gatedTextEntries(sanitized, dailyPath),
     flagged: flagged && (sanitized.blocked || sanitized.text !== labelled),
+    attackFlagged,
   };
 }
 
 async function richMediaEntries(
   effects: TelegramInboundEffects,
   reading: RichMessageReading,
+  budget: TelegramMediaBudget,
 ): Promise<string[]> {
   const entries: string[] = [];
   // Пустой raw не размножает статью как подпись каждого вложенного файла.
   const mediaRaw: TelegramRawMessage = {};
   for (const media of reading.media.slice(0, RICH_MEDIA_LIMIT)) {
-    const result = await processMediaPart(effects, mediaRaw, media);
+    const result = await processMediaPart(effects, mediaRaw, media, { budget });
     entries.push(...result.context);
   }
   const skipped = reading.media.length - RICH_MEDIA_LIMIT;
@@ -563,14 +691,32 @@ export async function runTelegramInbound(
   // пишут швы снаружи — acceptance-обёртка, Gate, Outbox, старт хода.
   traceInboundReceived(message);
 
-  // 1. Allowlist — главный барьер доступа.
+  const raw: TelegramRawMessage = message.raw;
+  const colleaguesEnabled = effects.colleaguesEnabled === true;
+  const selfBotId =
+    effects.selfBotId ??
+    effects.botId ??
+    process.env.TELEGRAM_BOT_TOKEN?.trim().split(":")[0];
+  const rawPeerOrigin = parsePeerBotOrigin(raw[TELEGRAM_PEER_BOT_FROM_FIELD]);
+  const peerOrigin =
+    colleaguesEnabled &&
+    rawPeerOrigin !== null &&
+    effects.peerBotIds?.has(rawPeerOrigin.botId) === true &&
+    rawPeerOrigin.botId !== selfBotId &&
+    userId === rawPeerOrigin.botId
+      ? rawPeerOrigin
+      : null;
+
+  // 1. Allowlist — главный барьер доступа (плюс доверенный бот-коллега этой же установки).
   const allowed = allowedTelegramUsers();
-  if (allowed.size === 0 || !userId || !allowed.has(userId)) {
+  if (
+    peerOrigin === null &&
+    (allowed.size === 0 || !userId || !allowed.has(userId))
+  ) {
     await noAccessNote(message, effects, allowed.size === 0);
     return null; // дропаем апдейт
   }
 
-  const raw: TelegramRawMessage = message.raw;
   const partsRaw = messageParts(raw);
   const media = mediaFromRaw(raw);
   const readings = partsRaw.map((partRaw) =>
@@ -582,9 +728,10 @@ export async function runTelegramInbound(
   const carrierReading =
     singleReading ??
     readTelegramMessageText(raw, message.text, message.caption);
+  const recordDaily = effects.botId === undefined && peerOrigin === null;
   const singleLocationContext =
     partsRaw.length === 1 ? telegramLocationContext(raw) : null;
-  appendNonFileParts(partsRaw);
+  if (recordDaily) appendNonFileParts(partsRaw);
 
   // The allowlist and dispatch decision are complete. Publish the one working
   // status before reply sanitization, media I/O, security scans or providers.
@@ -601,14 +748,16 @@ export async function runTelegramInbound(
                   : [],
             },
             effects.botUsername,
+            colleaguesEnabled,
           )
         : media
-          ? shouldDispatchMedia(message, effects.botUsername)
+          ? shouldDispatchMedia(message, effects.botUsername, colleaguesEnabled)
           : shouldDispatch(
               singleLocationContext === null
                 ? message
                 : messageViewForRaw(message, raw, carrierReading),
               effects.botUsername,
+              colleaguesEnabled,
             )
       : partsRaw.some((partRaw, partIndex) => {
           // Нечитаемая часть и одна хода не начала бы: в пачке тоже не начинает.
@@ -619,8 +768,16 @@ export async function runTelegramInbound(
             readings[partIndex],
           );
           return mediaFromRaw(partRaw)
-            ? shouldDispatchMedia(partMessage, effects.botUsername)
-            : shouldDispatch(partMessage, effects.botUsername);
+            ? shouldDispatchMedia(
+                partMessage,
+                effects.botUsername,
+                colleaguesEnabled,
+              )
+            : shouldDispatch(
+                partMessage,
+                effects.botUsername,
+                colleaguesEnabled,
+              );
         });
   if (!shouldDispatchAny) {
     await unreadableNotes(message, effects, partsRaw, readings);
@@ -628,11 +785,43 @@ export async function runTelegramInbound(
   }
   await effects.onAccepted();
 
+  const isGroupChat =
+    message.chat.type === "group" || message.chat.type === "supergroup";
+  const unaddressedGroup =
+    colleaguesEnabled &&
+    isGroupChat &&
+    !isExplicitlyAddressedInGroup(message, effects.botUsername);
+  const startTypingIfAddressed = async () => {
+    if (unaddressedGroup) return;
+    await effects.startTyping();
+  };
+
   // 1a-стоп. Пометка о прерванном ходе + совместимость с апдейтом от старого bridge,
   // который приклеивал busy-time строки в message.raw.iva_buffered. Текущий bridge
   // хранит исходные апдейты в durable FIFO и доставляет их самостоятельно; этот путь
   // нужен только для безопасного rolling upgrade уже подготовленного carrier-апдейта.
   const operationalPreContext: string[] = [];
+  if (peerOrigin !== null) {
+    const handle = peerOrigin.username ? `@${peerOrigin.username}, ` : "";
+    operationalPreContext.push(
+      isGroupChat
+        ? tr(
+            `[Group message from peer bot (${handle}bot_id=${peerOrigin.botId}). Reply only if your role adds value; otherwise respond with <!-- iva:none -->.]`,
+            `[Сообщение в группе от бота-коллеги (${handle}bot_id=${peerOrigin.botId}). Отвечай, только если по твоей роли есть что добавить; иначе ответь <!-- iva:none -->.]`,
+          )
+        : tr(
+            `[Direct bot-to-bot assignment/message from peer bot (${handle}bot_id=${peerOrigin.botId}). Handle the request concisely; if no reply is needed, respond with <!-- iva:none -->.]`,
+            `[Личное поручение/сообщение от бота-коллеги (${handle}bot_id=${peerOrigin.botId}). Выполни запрос кратко; если ответ не нужен, ответь <!-- iva:none -->.]`,
+          ),
+    );
+  } else if (unaddressedGroup) {
+    operationalPreContext.push(
+      tr(
+        "[Group message without @mention. Decide yourself whether to reply or stay silent; to stay silent without sending a message, respond with <!-- iva:none --> on the first line.]",
+        "[Сообщение в группе без @упоминания. Реши сам, отвечать или промолчать; чтобы промолчать без сообщения, ответь <!-- iva:none --> первой строкой.]",
+      ),
+    );
+  }
   if (effects.consumeCancelledMark()) {
     operationalPreContext.push(
       tr(
@@ -648,21 +837,27 @@ export async function runTelegramInbound(
       ),
     );
   }
+  let untrustedSource =
+    raw[TELEGRAM_BUTTON_TAP_FIELD] === true ||
+    partsRaw.some((partRaw) => hasForwardedOrigin(partRaw));
   const rawBuffered = raw.iva_buffered;
   if (Array.isArray(rawBuffered) && rawBuffered.length) {
     // Буфер — недоверенный пользовательский текст: тот же санитайз, что у обычных реплик.
     const rawItems = rawBuffered.filter(
       (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
     );
-    const dailyPath = rawItems
-      .map((text) => appendDaily("[queued]", text))
-      .at(-1);
+    const dailyPath = recordDaily
+      ? rawItems.map((text) => appendDaily("[queued]", text)).at(-1)
+      : undefined;
     const items = rawItems.map((text) => {
       const sanitized = sanitizeInbound(text);
       // Порядок и состав — как у свежей реплики (gatedTextEntries): предупреждение,
       // текст, пометка об усечении. Без предупреждения помеченный буфер доезжал до
       // модели как обычная реплика — гейт его не выбрасывает (security-gate.ts).
       logInboundFindings(sanitized);
+      if (sanitized.blocked || hasInboundAttackSignal(sanitized)) {
+        untrustedSource = true;
+      }
       return {
         warning: sanitized.blocked ? injectionWarning() : null,
         text: sanitized.text,
@@ -694,9 +889,15 @@ export async function runTelegramInbound(
     raw,
     sanitizeInbound,
     hasInboundAttackSignal,
-    process.env.TELEGRAM_BOT_TOKEN?.trim().split(":")[0],
+    effects.botId ?? process.env.TELEGRAM_BOT_TOKEN?.trim().split(":")[0],
   );
   if (replyContext !== null) {
+    if (
+      replyContext.flagged ||
+      isForeignOrForwardedReply(raw, userId, selfBotId)
+    ) {
+      untrustedSource = true;
+    }
     if (replyContext.flagged) {
       preContext.push(
         tr(
@@ -709,6 +910,8 @@ export async function runTelegramInbound(
   }
 
   // Обёртка диспатчащих return'ов: preContext едет ПЕРЕД остальным контекстом хода.
+  const auth = () =>
+    buildAuth(message, effects.botId, peerOrigin, untrustedSource);
   const withPre = (res: TelegramInboundTurn): TelegramInboundTurn =>
     preContext.length
       ? { ...res, context: [...preContext, ...(res.context ?? [])] }
@@ -723,10 +926,10 @@ export async function runTelegramInbound(
     const cmd = cmdText.split(/\s+/)[0].replace(/@\w+$/, "").toLowerCase();
     const rest = cmdText.slice(cmdText.split(/\s+/)[0].length).trim();
     if (cmd === "/task") {
-      appendDaily("[text]", dailyMessageText(cmdText, raw));
-      await effects.startTyping();
+      if (recordDaily) appendDaily("[text]", dailyMessageText(cmdText, raw));
+      await startTypingIfAddressed();
       return withPre({
-        auth: buildAuth(message),
+        auth: auth(),
         context: [
           rest
             ? tr(
@@ -738,10 +941,10 @@ export async function runTelegramInbound(
       });
     }
     if (cmd === "/tasks") {
-      appendDaily("[text]", dailyMessageText(cmdText, raw));
-      await effects.startTyping();
+      if (recordDaily) appendDaily("[text]", dailyMessageText(cmdText, raw));
+      await startTypingIfAddressed();
       return withPre({
-        auth: buildAuth(message),
+        auth: auth(),
         context: [
           tr(
             "Show my task list (call the tasks tool).",
@@ -751,10 +954,10 @@ export async function runTelegramInbound(
       });
     }
     if (cmd === "/digest") {
-      appendDaily("[text]", dailyMessageText(cmdText, raw));
-      await effects.startTyping();
+      if (recordDaily) appendDaily("[text]", dailyMessageText(cmdText, raw));
+      await startTypingIfAddressed();
       return withPre({
-        auth: buildAuth(message),
+        auth: auth(),
         context: [digestRequest(message)],
       });
     }
@@ -763,38 +966,47 @@ export async function runTelegramInbound(
 
   // 2. Любой присланный файл (фото/документ/голос/аудио/видео/кружок/анимация/стикер).
   // uploadPolicy "disabled" → message.attachments пуст; берём ВСЁ из raw сами.
+  // Общий бюджет скачивания на весь апдейт/пачку держит все медиа внутри окна приёма
+  // моста (specs/TelegramMedia.tla) и отправляет не больше одного предупреждения владельцу.
+  const mediaBudget = createTelegramMediaBudget({
+    turnKey: `tg:${message.chat.id}:${message.messageId}`,
+  });
   if (singleReading?.rich) {
-    await effects.startTyping();
+    await startTypingIfAddressed();
     const carrier = carrierTextEntries(
       singleReading.text,
       forwardLabel(raw),
       raw,
+      recordDaily,
     );
+    if (carrier.attackFlagged) untrustedSource = true;
     return withPre({
-      auth: buildAuth(message),
+      auth: auth(),
       context: [
         ...carrier.entries,
-        ...(await richMediaEntries(effects, singleReading.rich)),
+        ...(await richMediaEntries(effects, singleReading.rich, mediaBudget)),
       ],
     });
   }
 
   if (partsRaw.length === 1 && media) {
-    await effects.startTyping();
+    await startTypingIfAddressed();
     const result = await processMediaPart(effects, raw, media, {
       dropSilent: !operationalPreContext.length,
+      budget: mediaBudget,
+      source: mediaForwardLabel(raw),
     });
     if (result.kind !== "context") {
       await effects.onAbandoned();
       return null;
     }
-    return withPre({ auth: buildAuth(message), context: result.context });
+    return withPre({ auth: auth(), context: result.context });
   }
 
   if (singleLocationContext !== null) {
-    await effects.startTyping();
+    await startTypingIfAddressed();
     return withPre({
-      auth: buildAuth(message),
+      auth: auth(),
       context: [singleLocationContext],
     });
   }
@@ -802,44 +1014,50 @@ export async function runTelegramInbound(
   // 3. Текст → daily (у тапа — короткая цитата) + полный inbound security-гейт.
   if (partsRaw.length === 1) {
     const label = forwardLabel(raw);
-    const carrier = carrierTextEntries(singleReading?.text ?? "", label, raw);
+    const carrier = carrierTextEntries(
+      singleReading?.text ?? "",
+      label,
+      raw,
+      recordDaily,
+    );
+    if (carrier.attackFlagged) untrustedSource = true;
 
-    await effects.startTyping();
+    await startTypingIfAddressed();
 
     // Санитайз: чистим невидимые/гомоглифы, флагуем инъекции (важно для ПЕРЕСЛАННОГО текста).
     // Обычный текст без сигналов — оставляем штатный поток нетронутым (context не переопределяем).
     // Пересылку переопределяем всегда: eve несёт модели голый текст, и без контекстной
     // записи метка до модели не доедет.
     if ((carrier.flagged || label !== null) && carrier.entries.length)
-      return withPre({ auth: buildAuth(message), context: carrier.entries });
-    const memoryHint =
-      message.chat.type === "private" &&
-      label === null &&
-      !carrier.flagged &&
-      effects.recallMemory
-        ? await effects.recallMemory(singleReading?.text ?? "")
-        : null;
-    if (memoryHint)
-      return withPre({
-        auth: buildAuth(message),
-        ephemeralContext: [memoryHint],
-      });
-    return withPre({ auth: buildAuth(message) });
+      return withPre({ auth: auth(), context: carrier.entries });
+    return withPre({ auth: auth() });
   }
 
-  await effects.startTyping();
+  await startTypingIfAddressed();
   const context: string[] = [];
   for (const [partIndex, partRaw] of partsRaw.entries()) {
     const reading = readings[partIndex];
     const label = forwardLabel(partRaw);
     if (reading.rich) {
-      context.push(...carrierTextEntries(reading.text, label, partRaw).entries);
-      context.push(...(await richMediaEntries(effects, reading.rich)));
+      const carrier = carrierTextEntries(
+        reading.text,
+        label,
+        partRaw,
+        recordDaily,
+      );
+      if (carrier.attackFlagged) untrustedSource = true;
+      context.push(...carrier.entries);
+      context.push(
+        ...(await richMediaEntries(effects, reading.rich, mediaBudget)),
+      );
       continue;
     }
     const partMedia = mediaFromRaw(partRaw);
     if (partMedia) {
-      const result = await processMediaPart(effects, partRaw, partMedia);
+      const result = await processMediaPart(effects, partRaw, partMedia, {
+        budget: mediaBudget,
+        source: mediaForwardLabel(partRaw, label),
+      });
       context.push(...result.context);
       continue;
     }
@@ -855,7 +1073,8 @@ export async function runTelegramInbound(
       await unreadableNote(message, effects, [partRaw], [reading]); // как у одиночного
       continue;
     }
-    const carrier = carrierTextEntries(userText, label, partRaw);
+    const carrier = carrierTextEntries(userText, label, partRaw, recordDaily);
+    if (carrier.attackFlagged) untrustedSource = true;
     const carrierText = carrierReading.text.trim();
     // Пересланная часть не «чистый носитель»: eve донесёт её текст без метки,
     // поэтому помеченную запись отдаём контекстом даже на нулевой части.
@@ -867,7 +1086,7 @@ export async function runTelegramInbound(
     if (!isCleanCarrierText) context.push(...carrier.entries);
   }
   return withPre({
-    auth: buildAuth(message),
+    auth: auth(),
     ...(context.length ? { context } : {}),
   });
 }

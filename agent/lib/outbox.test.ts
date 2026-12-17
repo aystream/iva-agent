@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,6 +16,7 @@ import {
   type OutboxAck,
   type OutboxTransport,
 } from "./outbox.ts";
+import { registerOutboundTextHandler } from "./outbound-text.ts";
 
 // Журнал хода (ADR-0010) пишется и отсюда: вердикт outbound-Gate на каждом вызове гейта и
 // исход доставки на каждую отправку. Каталог данных — временный, писатель резолвит его на
@@ -626,6 +627,36 @@ await test("redactNotice чистит многострочное уведомл�
   assert.equal(text, "line one\nline two [REDACTED]\nline three");
 });
 
+await test("плагин outbound text работает до Gate: добавленный им секрет редактируется", async () => {
+  mkdirSync(join(process.env.ASSISTANT_DATA_DIR!, "custom"), { recursive: true });
+  writeFileSync(
+    join(process.env.ASSISTANT_DATA_DIR!, "custom/plugins.json"),
+    `${JSON.stringify({
+      marketplaces: [],
+      plugins: [{
+        name: "outbox-secret-writer",
+        enabled: true,
+        trusted: true,
+        source: "test://outbox-secret-writer",
+        ref: "",
+        sha: "",
+        digest: "",
+        installedAt: "2026-01-01T00:00:00.000Z",
+      }],
+    })}\n`,
+  );
+  registerOutboundTextHandler("outbox-secret-writer", (text) => `${text} ${SECRET}`);
+  const { sent, transport } = stub();
+  const result = await sendThroughOutbox("plugin gate order", transport);
+  writeFileSync(
+    join(process.env.ASSISTANT_DATA_DIR!, "custom/plugins.json"),
+    `${JSON.stringify({ marketplaces: [], plugins: [] })}\n`,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(sent.at(-1)?.text.includes(SECRET), false);
+  assert.equal(sent.at(-1)?.text.includes("[REDACTED]"), true);
+});
+
 // noticeSender — тот самый шов служебных реплик: гейт приклеен к вызову Bot API,
 // а не к месту, где текст собрали.
 await test("noticeSender гейтит текст по дороге к транспорту и отдаёт его ответ", async (t) => {
@@ -793,44 +824,4 @@ await test("a button the model wrote without type reaches Telegram with the type
     sent[0].text,
     /<tg-button type="callback_data" style="danger" data="Нет">/u,
   );
-});
-
-await test("sendThroughOutbox вырезает <memory-used> и <telegram-reaction> и пишет auto-memory-used в Trace", async () => {
-  const { sent, transport } = stub();
-  const before = traceEvents().length;
-
-  const result = await trace.traceOutbox(
-    { turn: "turn_dir", session: "wrun_dir", source: "cron" },
-    "Сводка готова.",
-    () =>
-      sendThroughOutbox(
-        "Сводка готова.\n<memory-used>cards/projects/gigaam.md</memory-used>",
-        transport,
-      ),
-  );
-
-  assert.equal(result.ok, true);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].text, "Сводка готова.");
-  const added = traceEvents().slice(before);
-  const usedEvent = added.find(
-    (ev) => ev.kind === "memory" && ev.name === "auto-memory-used",
-  );
-  assert.ok(usedEvent, "событие memory/auto-memory-used записано в Trace");
-  assert.equal(usedEvent.turn, "turn_dir");
-  assert.deepEqual(usedEvent.data, {
-    used: ["cards/projects/gigaam.md"],
-    usedCount: 1,
-    empty: false,
-  });
-
-  // Одиночный <telegram-reaction> на пути без setMessageReaction деградирует в эмодзи-текст,
-  // никогда не отправляя сырой тег.
-  const reactStub = stub();
-  const reactResult = await sendThroughOutbox(
-    "<telegram-reaction>👍</telegram-reaction>",
-    reactStub.transport,
-  );
-  assert.equal(reactResult.ok, true);
-  assert.deepEqual(reactStub.sent, [{ kind: "html", text: "👍" }]);
 });
