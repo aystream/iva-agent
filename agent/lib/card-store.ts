@@ -248,7 +248,7 @@ export const TYPE_DIR: Record<string, string> = {
 };
 
 // Шаблон vault-template/schema.json: vault без читаемой schema.json.
-const DEFAULT_STATUSES: Record<string, string[]> = {
+export const DEFAULT_STATUSES: Record<string, string[]> = {
   contact: ["active", "inactive", "superseded"],
   project: ["active", "done", "paused", "cancelled", "draft", "superseded"],
   decision: ["active", "superseded", "reverted"],

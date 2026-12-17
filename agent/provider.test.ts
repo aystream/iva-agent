@@ -2518,3 +2518,77 @@ await test("codex: generateText с молчащим потоком обрыва�
   await rejected;
   assert.equal(providerSignal?.aborted, true);
 });
+
+await test("opencodeFetch нормализует SSE-чанк и JSON с choices: null в choices: [], не трогая error и non-2xx", async (t) => {
+  const savedFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = savedFetch;
+  });
+  const mod = await import(`./provider.ts?sanitize-null-choices=${Date.now()}`);
+  const encoder = new TextEncoder();
+  const payload = [
+    'data: {"id":"","object":"","created":0,"model":"deepseek-v4.1-flash","choices":null}\n\n',
+    'data: {"id":"1","choices":[{"index":0,"delta":{"content":"Привет"}}]}\n\n',
+    'data: {"error":{"message":"upstream"},"choices":null}\n\n',
+    "data: [DONE]\n\n",
+  ].join("");
+  const bytes = encoder.encode(payload);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 11) {
+        controller.enqueue(bytes.subarray(i, i + 11));
+      }
+      controller.close();
+    },
+  });
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      }),
+    );
+  const sseRes = await mod.opencodeFetch(
+    "https://opencode.ai/zen/go/v1/chat/completions",
+    { method: "POST" },
+  );
+  const sseText = await sseRes.text();
+  assert.match(sseText, /"model":"deepseek-v4\.1-flash","choices":\[\]/u);
+  assert.match(sseText, /"content":"Привет"/u);
+  assert.match(sseText, /"error":\{"message":"upstream"\},"choices":null/u);
+  assert.match(sseText, /data: \[DONE\]/u);
+
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          id: "",
+          model: "deepseek-v4.1-flash",
+          choices: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  const jsonRes = await mod.opencodeFetch(
+    "https://opencode.ai/zen/go/v1/chat/completions",
+    { method: "POST" },
+  );
+  assert.deepEqual(((await jsonRes.json()) as { choices?: unknown }).choices, []);
+
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response('{"choices":null,"error":{"message":"bad"}}', {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  const errRes = await mod.opencodeFetch(
+    "https://opencode.ai/zen/go/v1/chat/completions",
+    { method: "POST" },
+  );
+  assert.equal(errRes.status, 500);
+  assert.equal(
+    await errRes.text(),
+    '{"choices":null,"error":{"message":"bad"}}',
+  );
+});

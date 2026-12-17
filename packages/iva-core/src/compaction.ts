@@ -270,8 +270,30 @@ function splitOlderAndTail(
   };
 }
 
+function safeHead(raw: string, len: number): string {
+  let end = Math.max(0, Math.min(raw.length, Math.floor(len)));
+  if (end > 0 && end < raw.length) {
+    const code = raw.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function safeTail(raw: string, len: number): string {
+  const n = Math.max(0, Math.floor(len));
+  if (n === 0) return "";
+  let start = Math.max(0, raw.length - n);
+  if (start > 0 && start < raw.length) {
+    const code = raw.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  }
+  return raw.slice(start);
+}
+
 const clipText = (raw: string, max: number): string =>
-  raw.length > max ? `${raw.slice(0, max * 0.8)}\n…[truncated]…\n${raw.slice(-max * 0.15)}` : raw;
+  raw.length > max
+    ? `${safeHead(raw, max * 0.8)}\n…[truncated]…\n${safeTail(raw, max * 0.15)}`
+    : raw;
 
 // Over MAX_TRANSCRIPT_CHARS the oldest messages are clipped first; none is dropped,
 // and the budget is soft (eve compaction-prompt.ts degradeOversizedTranscript).

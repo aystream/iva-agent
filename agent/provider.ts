@@ -265,16 +265,97 @@ function providerEndpoint(
   }
 }
 
+function normalizeNullChoicesJson(raw: string): string | undefined {
+  if (!raw.includes('"choices"') || !raw.includes("null")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return undefined;
+    if (parsed.choices !== null || parsed.error !== undefined) return undefined;
+    return JSON.stringify({ ...parsed, choices: [] });
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeOpencodeSseLine(line: string): string {
+  const hasCr = line.endsWith("\r");
+  const core = hasCr ? line.slice(0, -1) : line;
+  if (!core.startsWith("data:")) return line;
+  const payload = core.slice(5).trimStart();
+  if (!payload || payload === "[DONE]") return line;
+  const fixed = normalizeNullChoicesJson(payload);
+  if (fixed === undefined) return line;
+  return `data: ${fixed}${hasCr ? "\r" : ""}`;
+}
+
+/**
+ * Шлюз OpenCode Go иногда присылает пустой чанк с `"choices":null` (без поля `error`),
+ * из-за чего `@ai-sdk/openai-compatible` падает невосстановимым `AI_TypeValidationError`
+ * на `attempts: 1` и обрывает ход/сессию. Подменяем такой `choices: null` на `choices: []`
+ * на лету, оставляя все остальные чанки и реальные ошибки (`error`) нетронутыми.
+ */
+async function sanitizeOpencodeResponse(response: Response): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const contentType = (
+    response.headers.get("content-type") ?? ""
+  ).toLowerCase();
+  if (contentType.includes("text/event-stream")) {
+    const decoder = new TextDecoder("utf-8");
+    const encoder = new TextEncoder();
+    let buffer = "";
+    const stream = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          buffer += decoder.decode(chunk, { stream: true });
+          const parts = buffer.split("\n");
+          buffer = parts.pop() ?? "";
+          if (parts.length === 0) return;
+          const out = parts.map(normalizeOpencodeSseLine).join("\n") + "\n";
+          controller.enqueue(encoder.encode(out));
+        },
+        flush(controller) {
+          buffer += decoder.decode();
+          if (buffer.length > 0) {
+            controller.enqueue(
+              encoder.encode(normalizeOpencodeSseLine(buffer)),
+            );
+          }
+        },
+      }),
+    );
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  if (contentType.includes("application/json")) {
+    const raw = await response.text();
+    const fixed = normalizeNullChoicesJson(raw);
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(fixed ?? raw, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  return response;
+}
+
 // AI SDK ставит свой User-Agent (`ai/… ai-sdk/… runtime/node.js`) поверх заголовков
 // провайдера — ровно то «имя SDK», которое Go отказывается принимать. Поэтому у Go свой
 // fetch: имя клиента ставится в самом запросе, после SDK. ID диалога SDK не трогает,
 // он едет обычными заголовками модели.
-export const opencodeFetch: typeof fetch = (input, init) => {
+export const opencodeFetch: typeof fetch = async (input, init) => {
   const headers = new Headers(
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   );
   headers.set("user-agent", IVA_USER_AGENT);
-  return fetch(input, { ...init, headers });
+  const response = await fetch(input, { ...init, headers });
+  return sanitizeOpencodeResponse(response);
 };
 
 // THINKING_EFFORT (.env, пишут /model и /think в Telegram): reasoning-усилие модели.
