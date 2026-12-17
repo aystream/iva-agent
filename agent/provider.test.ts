@@ -2524,7 +2524,9 @@ await test("opencodeFetch нормализует SSE-чанк и JSON с choices
   t.after(() => {
     globalThis.fetch = savedFetch;
   });
-  const mod = await import(`./provider.ts?sanitize-null-choices=${Date.now()}`);
+  const mod = (await import(
+    `./provider.ts?sanitize-null-choices=${Date.now()}`
+  )) as typeof import("./provider.ts");
   const encoder = new TextEncoder();
   const payload = [
     'data: {"id":"","object":"","created":0,"model":"deepseek-v4.1-flash","choices":null}\n\n',

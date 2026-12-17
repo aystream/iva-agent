@@ -92,7 +92,7 @@ export default defineTool({
     const requested = (input as { url?: string }).url ?? "";
     let raw: FrameworkWebFetchResult;
     try {
-      raw = (await webFetch.execute(input, ctx)) as FrameworkWebFetchResult;
+      raw = await webFetch.execute(input, ctx);
     } catch (e) {
       const rawMessage = e instanceof Error ? e.message : String(e);
       const detail = formatFetchError(e);
