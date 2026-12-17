@@ -149,6 +149,8 @@ export interface RunToolLoopInput {
   readonly turnId: string;
   readonly messages: ModelMessage[];
   readonly systemPrompt: string;
+  /** Turn-scoped context injected into the active user message without persisting to history. */
+  readonly ephemeralContext?: readonly string[];
   readonly broker: ToolBroker;
   readonly grant: TurnBrokerGrant;
   readonly brokerUrl: string;
@@ -603,6 +605,18 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   const hardSteps = runawayStepOf(stepPolicy);
 
   let messages = [...input.messages];
+  const ephemeralBlock = (input.ephemeralContext ?? [])
+    .filter((part): part is string => typeof part === "string" && part.length > 0)
+    .join("\n\n");
+  let ephemeralAnchor: ModelMessage | null = null;
+  if (ephemeralBlock) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") {
+        ephemeralAnchor = messages[i];
+        break;
+      }
+    }
+  }
   let protectedTailStartIndex = input.protectedTailStartIndex;
   let finalText = "";
   let finishReason = "stop";
@@ -810,10 +824,40 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     const ephemeralParts = [meterNote, ceilingNote].filter(
       (part): part is string => part !== null && part.length > 0,
     );
+    let baseMessages: readonly ModelMessage[] = messages;
+    if (ephemeralBlock) {
+      if (ephemeralAnchor !== null) {
+        const anchorIdx = messages.indexOf(ephemeralAnchor);
+        if (anchorIdx >= 0) {
+          const cloned = [...messages];
+          const anchor = cloned[anchorIdx];
+          if (anchor.role === "user" && typeof anchor.content === "string") {
+            cloned[anchorIdx] = {
+              ...anchor,
+              content: anchor.content
+                ? `${anchor.content}\n\n${ephemeralBlock}`
+                : ephemeralBlock,
+            };
+            baseMessages = cloned;
+          } else if (anchor.role === "user" && Array.isArray(anchor.content)) {
+            cloned[anchorIdx] = {
+              ...anchor,
+              content: [
+                ...anchor.content,
+                { type: "text", text: `\n\n${ephemeralBlock}` },
+              ],
+            };
+            baseMessages = cloned;
+          }
+        }
+      } else if (stepIndex === 0) {
+        ephemeralParts.unshift(ephemeralBlock);
+      }
+    }
     const callMessages: ModelMessage[] =
       ephemeralParts.length === 0
-        ? messages
-        : [...messages, { role: "user", content: ephemeralParts.join("\n") }];
+        ? [...baseMessages]
+        : [...baseMessages, { role: "user", content: ephemeralParts.join("\n") }];
 
     let stepText = "";
     let stepFinishReason = "stop";
@@ -1218,7 +1262,10 @@ export function createToolLoopHarness(config: {
       readonly sessionId?: string;
       readonly history?: readonly ModelMessage[];
     },
-    input: { readonly message?: string },
+    input: {
+      readonly message?: string;
+      readonly ephemeralContext?: readonly string[];
+    },
   ) => {
     const model = await config.resolveModel(session.agent.modelReference);
     const { ToolBroker } = await import("./tool-broker.ts");
@@ -1252,6 +1299,9 @@ export function createToolLoopHarness(config: {
         turnId: "turn_0",
         messages,
         systemPrompt: session.agent.system ?? "",
+        ...(input.ephemeralContext?.length
+          ? { ephemeralContext: input.ephemeralContext }
+          : {}),
         broker,
         grant,
         brokerUrl: "http://127.0.0.1:0",
@@ -1268,6 +1318,7 @@ export function createToolLoopHarness(config: {
       return {
         settledTurn: { output: res.finalText, finishReason: res.finishReason },
         messages: res.messages,
+        compaction: compactionState,
         events,
       };
     } finally {

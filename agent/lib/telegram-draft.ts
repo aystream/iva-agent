@@ -16,7 +16,10 @@ import {
 import { scanOutbound } from "./security-gate.ts";
 import { traceOutboundGate, traceWithScope } from "./trace.ts";
 import { NONE_MARKER, SILENT_MARKER } from "eve/core/turn-outcome";
-import { parseTelegramDelivery } from "./telegram-delivery.ts";
+import {
+  parseTelegramDelivery,
+  parseTelegramDirectives,
+} from "./telegram-delivery.ts";
 import { splitWidgets } from "./telegram-widget.ts";
 import { tr } from "./i18n.ts";
 
@@ -92,6 +95,7 @@ export function draftText(text: string, complete: boolean): string {
         text.lastIndexOf("\t"),
       ) + 1,
     );
+  text = parseTelegramDirectives(text).text;
   // The final-delivery parser also drops unclosed widget bodies and clamps captions.
   // Do this before the tail cut, which must never reopen a widget as a code fence.
   text = splitWidgets(text)
@@ -113,9 +117,14 @@ export function draftText(text: string, complete: boolean): string {
   const start = text.lastIndexOf("<");
   if (
     start >= 0 &&
-    [NONE_MARKER, SILENT_MARKER, "<tg-button", "<tg-button-row"].some((marker) =>
-      marker.startsWith(text.slice(start)),
-    )
+    [
+      NONE_MARKER,
+      SILENT_MARKER,
+      "<tg-button",
+      "<tg-button-row",
+      "<memory-used>",
+      "<telegram-reaction>",
+    ].some((marker) => marker.startsWith(text.slice(start)))
   )
     text = text.slice(0, start);
   if (text.length > 3500) {

@@ -931,6 +931,7 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
                 | {
                     readonly auth?: SessionAuthContext | null;
                     readonly context?: readonly string[];
+                    readonly ephemeralContext?: readonly string[];
                     readonly message?: string | Record<string, unknown>;
                     readonly inputResponses?: readonly InputResponse[];
                     readonly title?: string;
@@ -983,6 +984,9 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
               await from(token).send(outboundMessage, {
                 auth: inbound.auth,
                 context: fullContext,
+                ...(inbound.ephemeralContext?.length
+                  ? { ephemeralContext: inbound.ephemeralContext }
+                  : {}),
                 state: mergedState,
                 title: inbound.title,
                 turnPolicy: config.turnPolicy,

@@ -40,6 +40,10 @@ interface Doc {
   source: string;
 }
 
+// Нормализованные title + name + aliases храним отдельно от Doc, чтобы не менять
+// сериализуемую форму loadDocs (memory-search-index.test.ts).
+const docIdentity = new WeakMap<Doc, string>();
+
 // Разобранная карточка вместе со СНИМКОМ файла, по которому её узнают в следующий раз.
 interface CachedDoc {
   mtimeNs: bigint;
@@ -131,9 +135,10 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     if (indexed === null) continue;
     const { fm, meta, body } = indexed;
     const parts = splitHistory(body);
+    const title = cardTitle(rel) || rel;
     const doc: Doc = {
       path: rel,
-      title: cardTitle(rel) || rel,
+      title,
       meta,
       body: parts.body.slice(0, 8000),
       history: parts.history.slice(0, 8000),
@@ -142,6 +147,10 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       confidence: (fm.confidence || "").toUpperCase(),
       source: fm.source || "",
     };
+    docIdentity.set(
+      doc,
+      normalizeText([title, fm.name || "", fm.aliases || ""].join(" ")),
+    );
     docCache.set(file, { mtimeNs: stats.mtimeNs, size: stats.size, doc });
     docs.push(doc);
   }
@@ -618,7 +627,9 @@ type TermWeights = {
   tokens: string[];
   hayByPath: Map<string, string>;
   idf: Map<string, number>;
+  df: Map<string, number>;
   idfTotal: number;
+  docsCount: number;
 };
 
 function termWeights(
@@ -629,25 +640,72 @@ function termWeights(
   const hayByPath = new Map<string, string>();
   for (const doc of docs) hayByPath.set(doc.path, haystack(doc, history));
   const idf = new Map<string, number>();
+  const df = new Map<string, number>();
   for (const t of tokens) {
     let dfc = 0;
     for (const h of hayByPath.values()) if (h.includes(t)) dfc++;
+    df.set(t, dfc);
     idf.set(t, Math.log((docs.length + 1) / (dfc + 1)) + 1); // сглажённый, >0; редкий термин → вес↑
   }
   const idfTotal = tokens.reduce((s, t) => s + (idf.get(t) ?? 0), 0) || 1;
-  return { tokens, hayByPath, idf, idfTotal };
+  return { tokens, hayByPath, idf, df, idfTotal, docsCount: docs.length };
+}
+
+export interface LocalMemoryHit extends Hit {
+  coverage: number;
+  matchedTokens: number;
+  queryTokens: number;
+  titleMatch: boolean;
+  minTitleMatchDf: number;
+  minMatchedDf: number;
+  totalDocs: number;
+}
+
+export interface LocalMemoryAnswer {
+  count: number;
+  engine?: string;
+  hits: LocalMemoryHit[];
+  note?: string;
+  ok?: boolean;
+  error?: string;
 }
 
 // Coverage: доля ВЕСА (не количества) терминов запроса, покрытых карточкой. Документ, совпавший
 // лишь по одному общему токену («rush»→«Rushana»), покрывает малый вес → уступает тому, кто
 // покрыл редкие, различающие термины. Работает на любом языке без списков — вес даёт корпус.
-function coverage(path: string, weights: TermWeights): number {
-  if (weights.tokens.length === 0) return 1;
-  const hay = weights.hayByPath.get(path) || "";
-  let s = 0;
-  for (const t of weights.tokens)
-    if (hay.includes(t)) s += weights.idf.get(t) ?? 0;
-  return s / weights.idfTotal;
+function hitMatchStats(doc: Doc, weights: TermWeights) {
+  const hay = weights.hayByPath.get(doc.path) || "";
+  const identity = docIdentity.get(doc) ?? normalizeText(doc.title);
+  const identityWords = identity.match(/[\p{L}\p{N}]+/gu) ?? [];
+  let weightSum = 0;
+  let matchedTokens = 0;
+  let titleMatch = false;
+  let minTitleMatchDf = Number.POSITIVE_INFINITY;
+  let minMatchedDf = Number.POSITIVE_INFINITY;
+  for (const t of weights.tokens) {
+    if (!hay.includes(t)) continue;
+    matchedTokens++;
+    weightSum += weights.idf.get(t) ?? 0;
+    const dfc = weights.df.get(t) ?? weights.docsCount;
+    if (dfc < minMatchedDf) minMatchedDf = dfc;
+    if (t.length >= 4 && identityWords.some((word) => word.startsWith(t))) {
+      titleMatch = true;
+      if (dfc < minTitleMatchDf) minTitleMatchDf = dfc;
+    }
+  }
+  return {
+    coverage: weights.tokens.length === 0 ? 1 : weightSum / weights.idfTotal,
+    matchedTokens,
+    queryTokens: weights.tokens.length,
+    titleMatch,
+    minTitleMatchDf: Number.isFinite(minTitleMatchDf)
+      ? minTitleMatchDf
+      : weights.docsCount,
+    minMatchedDf: Number.isFinite(minMatchedDf)
+      ? minMatchedDf
+      : weights.docsCount,
+    totalDocs: weights.docsCount,
+  };
 }
 
 // Близость к якорю: 0 хопов ×1.5, 1 хоп ×1.3, 2 хопа ×1.15, недостижим ×1.
@@ -677,14 +735,14 @@ const HIDDEN = new Set(["superseded", "archived", "cancelled", "reverted"]);
 const INACTIVE = "inactive";
 
 // Link-distance реранк: якоря = топ-3 BM25-хита; BFS даёт близость каждой карточки к теме.
-function scoreHits(input: {
+function scoreHitsDetailed(input: {
   ranked: string[];
   engine: string;
   docs: Doc[];
   tokens: string[];
   topN: number;
   history: boolean;
-}): MemoryAnswer {
+}): LocalMemoryAnswer {
   const K = 60;
   const graph = loadGraph();
   const anchors = input.ranked.slice(0, 3).map((p) => p.replace(/\.md$/, ""));
@@ -692,14 +750,15 @@ function scoreHits(input: {
   const baseScore = baseScores(input.ranked, dist, K);
   const weights = termWeights(input.tokens, input.docs, input.history);
   const byPath = new Map(input.docs.map((d) => [d.path, d]));
-  const scored: Hit[] = [];
+  const scored: LocalMemoryHit[] = [];
   for (const [path, s0] of baseScore) {
     const doc = byPath.get(path);
     if (!doc || (HIDDEN.has(doc.status) && !input.history)) continue;
     const noext = path.replace(/\.md$/, "");
     const incoming = graph[noext]?.incoming?.length ?? 0;
+    const stats = hitMatchStats(doc, weights);
     // Coverage — сильный множитель (0.3..1.3): покрыл весь смысл запроса → буст, один из многих → штраф.
-    const cov = 0.3 + coverage(doc.path, weights);
+    const cov = 0.3 + stats.coverage;
     let score =
       s0 *
       cov *
@@ -715,6 +774,7 @@ function scoreHits(input: {
         input.history && doc.history ? doc.body + "\n" + doc.history : doc.body,
         input.tokens,
       ),
+      ...stats,
     });
   }
   scored.sort((a, b) => b.score - a.score);
@@ -725,22 +785,38 @@ function scoreHits(input: {
   };
 }
 
-async function searchMemoryInner(
+function stripLocalHitStats(answer: LocalMemoryAnswer): MemoryAnswer {
+  return {
+    ...answer,
+    hits: answer.hits.map(({ file, score, status, confidence, snippet }) => ({
+      file,
+      score,
+      status,
+      confidence,
+      snippet,
+    })),
+  };
+}
+
+async function searchMemoryDetailed(
   {
     query,
     limit,
     scope,
     history,
+    localOnly,
   }: {
     query: string;
     limit?: number;
     scope?: string[];
     history?: boolean;
+    localOnly?: boolean;
   },
   signal?: AbortSignal,
-): Promise<MemoryAnswer> {
+): Promise<LocalMemoryAnswer> {
   const parsed = tokenizeQuery(query);
-  if ("rejected" in parsed) return parsed.rejected;
+  if ("rejected" in parsed)
+    return { ...parsed.rejected, hits: [] as LocalMemoryHit[] };
   const past =
     history ?? queryWords(query).some((word) => HISTORY_WORDS.test(word));
   const topN = limit ?? 12;
@@ -748,15 +824,21 @@ async function searchMemoryInner(
     scope && scope.length ? scope : DEFAULT_DIRS,
   );
   if (docs.length === 0)
-    return { count: 0, hits: [] as Hit[], note: "vault пуст или недоступен" };
+    return {
+      count: 0,
+      hits: [] as LocalMemoryHit[],
+      note: "vault пуст или недоступен",
+    };
   const bm25 = rankByBm25(docs, signature, parsed.tokens, topN, past);
-  const merged = await mergeDense(bm25.ranked, bm25.engine, {
-    query,
-    docs,
-    topN,
-    signal,
-  });
-  return scoreHits({
+  const merged = localOnly
+    ? bm25
+    : await mergeDense(bm25.ranked, bm25.engine, {
+        query,
+        docs,
+        topN,
+        signal,
+      });
+  return scoreHitsDetailed({
     ranked: merged.ranked,
     engine: merged.engine,
     docs,
@@ -815,7 +897,35 @@ export async function searchMemory(
   ctx?: { abortSignal?: AbortSignal },
 ): Promise<MemoryAnswer> {
   try {
-    return await searchMemoryInner(input, ctx?.abortSignal);
+    return stripLocalHitStats(
+      await searchMemoryDetailed(input, ctx?.abortSignal),
+    );
+  } catch (error) {
+    const text = vaultDirErrorText(error);
+    if (text !== null)
+      return {
+        count: 0,
+        engine: "rejected",
+        hits: [],
+        note: text,
+        ok: false,
+        error: text,
+      };
+    throw error;
+  }
+}
+
+/**
+ * Быстрый локальный поиск (BM25 + граф, без сетевых эмбеддингов) для авто-подмешивания
+ * памяти в личном входящем чате владельца. Возвращает статистику покрытия запроса для
+ * строгого отсечения шума.
+ */
+export async function searchMemoryLocal(
+  query: string,
+  limit = 3,
+): Promise<LocalMemoryAnswer> {
+  try {
+    return await searchMemoryDetailed({ query, limit, localOnly: true });
   } catch (error) {
     const text = vaultDirErrorText(error);
     if (text !== null)

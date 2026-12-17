@@ -719,3 +719,24 @@ await test("closeTelegramDraftTurn never schedules a negative setTimeout when Da
     [],
   );
 });
+
+await test("draftText hides complete, unclosed, and partial directive tags while streaming", () => {
+  assert.equal(
+    status.draftText(
+      "Готово.\n<memory-used>cards/projects/gigaam.md</memory-used>",
+      true,
+    ),
+    "Готово.",
+  );
+  assert.equal(
+    status.draftText("Готово.\n<memory-used>cards/a.md, ", false),
+    "Готово.",
+  );
+  assert.equal(status.draftText("Готово.\n<memory-", true), "Готово.");
+  assert.equal(
+    status.draftText("<telegram-reaction>👍</telegram-reaction>", true),
+    "",
+  );
+  assert.equal(status.draftText("<telegram-reaction>👍", true), "");
+  assert.equal(status.draftText("<telegram-react", true), "");
+});

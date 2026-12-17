@@ -36,7 +36,8 @@ import {
   type OutboundTextMode,
   type OutboundTextPath,
 } from "./outbound-text.ts";
-import { traceOutboundGate } from "./trace.ts";
+import { traceAutoMemoryUsed, traceOutboundGate } from "./trace.ts";
+import { parseTelegramDirectives } from "./telegram-delivery.ts";
 import {
   hasRichButtons,
   htmlToPlain,
@@ -246,6 +247,16 @@ export async function sendThroughOutbox(
     outboundTransformed?: boolean;
   } = {},
 ): Promise<OutboxResult> {
+  if (typeof message !== "string") {
+    throw new TypeError("Outbox message must be a string");
+  }
+  // Вырезаем служебные теги (<memory-used>, <telegram-reaction>, маркеры доставки)
+  // на самом шве, чтобы они не могли просочиться ни через один путь доставки (включая cron/brief).
+  const directives = parseTelegramDirectives(message);
+  if (directives.memoryUsed !== null) {
+    traceAutoMemoryUsed(directives.memoryUsed);
+  }
+  const cleaned = directives.text || directives.reaction || "";
   // Сначала доверенный плагин, затем гейт по всему ответу, HTML виджетов включительно:
   // секрет не уедет и в пузыре, а результат преобразования проверен как исходный текст.
   const outbound: OutboundTextContext = {
@@ -253,8 +264,8 @@ export async function sendThroughOutbox(
     mode: outboundMode ?? (alwaysRich || transport.sendRich ? "rich" : "html"),
   };
   const transformed = outboundTransformed
-    ? message
-    : await transformOutboundText(message, outbound);
+    ? cleaned
+    : await transformOutboundText(cleaned, outbound);
   const text = redactNotice(transformed);
 
   const result: OutboxResult = {

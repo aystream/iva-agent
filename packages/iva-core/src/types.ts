@@ -117,6 +117,7 @@ export interface ChannelContinuationOps {
 export interface SessionSendOptions {
   readonly auth?: SessionAuthContext | AuthPrincipal | null;
   readonly context?: readonly string[];
+  readonly ephemeralContext?: readonly string[];
   readonly state?: unknown;
   readonly title?: string;
   readonly attachments?: readonly unknown[];

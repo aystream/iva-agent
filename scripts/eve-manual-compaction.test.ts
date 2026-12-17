@@ -593,3 +593,62 @@ export default defineAgent({
     rmSync(gateDir, { recursive: true, force: true });
   }
 });
+
+test("ephemeralContext reaches model prompt without persisting to history or drifting token count", async () => {
+  const seenPrompts: unknown[] = [];
+  const spyModel: LanguageModel = {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "test-model",
+    supportedUrls: {},
+    doGenerate() {
+      return Promise.reject(new Error("unexpected doGenerate"));
+    },
+    doStream(options) {
+      seenPrompts.push(options.prompt);
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "text-start", id: "t1" });
+          controller.enqueue({
+            type: "text-delta",
+            id: "t1",
+            delta: "OK with hint",
+          });
+          controller.enqueue({ type: "text-end", id: "t1" });
+          controller.enqueue({
+            type: "finish",
+            finishReason: "stop",
+            usage: { inputTokens: 120, outputTokens: 10 },
+          });
+          controller.close();
+        },
+      });
+      return Promise.resolve({ stream } as never);
+    },
+  };
+  const step = createToolLoopHarness({
+    resolveModel: () => Promise.resolve(spyModel),
+  });
+  const history: ModelMessage[] = [
+    { role: "user", content: "Prev q" },
+    { role: "assistant", content: "Prev a" },
+  ];
+  const hint = "[Авто-подсказка из памяти: cards/projects/gigaam.md]";
+  const res = await step(
+    { agent: { system: "You are Iva." }, history },
+    { message: "Как там GigaAM?", ephemeralContext: [hint] },
+  );
+  assert.equal(res.settledTurn.output, "OK with hint");
+  assert.equal(seenPrompts.length, 1);
+  assert.ok(
+    JSON.stringify(seenPrompts[0]).includes(hint),
+    "модель должна увидеть ephemeralContext в запросе",
+  );
+  assert.equal(
+    JSON.stringify(res.messages).includes(hint),
+    false,
+    "ephemeralContext не должен попадать в сохранённую историю",
+  );
+  assert.equal(res.messages.length, 4);
+  assert.equal(res.compaction.lastKnownPromptMessageCount, res.messages.length);
+});

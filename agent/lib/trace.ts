@@ -745,6 +745,108 @@ export function traceInboundGate(
   }));
 }
 
+export type AutoMemoryTraceStatus = "injected" | "empty" | "timeout" | "error";
+
+export interface AutoMemoryTraceHit {
+  readonly file: string;
+  readonly coverage?: number;
+  readonly minMatchedDf?: number;
+  readonly titleMatch?: boolean;
+}
+
+/**
+ * Шов авто-памяти (autoMemoryContext): фиксирует срабатывание, тайминг и список путей
+ * карточек без снипетов и содержимого, чтобы оценивать долю попаданий по Trace.
+ */
+export function traceAutoMemory(meta: {
+  readonly status: AutoMemoryTraceStatus;
+  readonly elapsedMs: number;
+  readonly hits: readonly AutoMemoryTraceHit[];
+  readonly error?: string;
+}): void {
+  emitInScope((scope) => ({
+    kind: "memory",
+    name: "auto-memory",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data: {
+      status: meta.status,
+      elapsedMs: Math.max(0, Math.round(meta.elapsedMs)),
+      hitCount: meta.hits.length,
+      files: meta.hits.map((h) => h.file),
+      hits: meta.hits.map((h) => ({
+        file: h.file,
+        ...(h.coverage !== undefined
+          ? { coverage: Number(h.coverage.toFixed(3)) }
+          : {}),
+        ...(h.minMatchedDf !== undefined
+          ? { minMatchedDf: h.minMatchedDf }
+          : {}),
+        ...(h.titleMatch !== undefined ? { titleMatch: h.titleMatch } : {}),
+      })),
+      ...(meta.error ? { error: meta.error } : {}),
+    },
+  }));
+}
+
+/**
+ * Телеметрия использования авто-памяти: какие карточки модель реально отметила
+ * в служебном теге `<memory-used>…</memory-used>` (вырезается перед отправкой).
+ */
+export function traceAutoMemoryUsed(
+  used: readonly string[],
+  scopeOverride?: Partial<TraceScope>,
+): void {
+  const data = {
+    used: [...used],
+    usedCount: used.length,
+    empty: used.length === 0,
+  };
+  if (scopeOverride?.turn || scopeOverride?.session) {
+    emit(() => ({
+      kind: "memory",
+      name: "auto-memory-used",
+      turn: scopeOverride.turn,
+      session: scopeOverride.session,
+      source: scopeOverride.source ?? "telegram",
+      data,
+    }));
+    return;
+  }
+  emitInScope((scope) => ({
+    kind: "memory",
+    name: "auto-memory-used",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data,
+  }));
+}
+
+/** Фиксирует попытку ответа эмодзи-реакцией (`setMessageReaction`) вместо текстового сообщения. */
+export function traceOutboxReaction(
+  scope: TraceScope,
+  meta: {
+    readonly emoji: string;
+    readonly ok: boolean;
+    readonly error?: string;
+  },
+): void {
+  emit(() => ({
+    kind: "outbox",
+    name: "reaction",
+    turn: scope.turn,
+    session: scope.session,
+    source: scope.source,
+    data: {
+      emoji: meta.emoji,
+      ok: meta.ok,
+      ...(meta.error ? { error: meta.error } : {}),
+    },
+  }));
+}
+
 /**
  * Состав контекста хода: сколько байт памяти уехало в системный промпт.
  *

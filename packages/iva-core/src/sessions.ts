@@ -18,6 +18,7 @@ export interface PendingTurn {
   readonly id: string;
   readonly message: string | ModelMessage;
   readonly context?: readonly string[];
+  readonly ephemeralContext?: readonly string[];
   readonly auth?: SessionAuthContext | AuthPrincipal | null;
   readonly state?: Record<string, unknown>;
   readonly enqueuedAt: string;
@@ -334,6 +335,9 @@ export class SessionManager {
       id: `pt_${randomUUID().replace(/-/gu, "")}`,
       message: input.message,
       ...(input.context !== undefined ? { context: [...input.context] } : {}),
+      ...(input.ephemeralContext !== undefined
+        ? { ephemeralContext: [...input.ephemeralContext] }
+        : {}),
       ...(input.auth !== undefined ? { auth: input.auth } : {}),
       ...(input.state !== undefined ? { state: { ...input.state } } : {}),
       enqueuedAt: new Date().toISOString(),

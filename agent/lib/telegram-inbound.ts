@@ -85,6 +85,7 @@ export type TelegramInboundAuth = {
 export type TelegramInboundTurn = {
   auth: TelegramInboundAuth | null;
   context?: string[];
+  ephemeralContext?: string[];
 };
 
 export type TelegramInboundEffects = TelegramMediaEffects & {
@@ -103,6 +104,9 @@ export type TelegramInboundEffects = TelegramMediaEffects & {
   readonly consumeCancelledMark: () => boolean;
   // Снимок до занятия чата этим сообщением, сохраняется при завершении прошлого хода.
   readonly receivedDuringTurn?: boolean;
+  // Быстрая локальная авто-память (BM25 + граф): возвращает эфемерную подсказку
+  // только для чистых личных текстовых сообщений владельца.
+  readonly recallMemory?: (text: string) => Promise<string | null>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1030,7 +1034,25 @@ export async function runTelegramInbound(
     // записи метка до модели не доедет.
     if ((carrier.flagged || label !== null) && carrier.entries.length)
       return withPre({ auth: auth(), context: carrier.entries });
-    return withPre({ auth: auth() });
+    let ephemeralContext: string[] | undefined;
+    if (
+      effects.recallMemory &&
+      message.chat.type === "private" &&
+      peerOrigin === null &&
+      !untrustedSource &&
+      effects.botId === undefined &&
+      !carrier.flagged &&
+      label === null
+    ) {
+      const recalled = await effects
+        .recallMemory(singleReading?.text ?? "")
+        .catch(() => null);
+      if (recalled) ephemeralContext = [recalled];
+    }
+    return withPre({
+      auth: auth(),
+      ...(ephemeralContext ? { ephemeralContext } : {}),
+    });
   }
 
   await startTypingIfAddressed();

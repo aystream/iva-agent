@@ -1393,11 +1393,15 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
         resolveModelForSession(turnId, stepIndex, hookCtx);
 
+      const ephemeralContext = requests
+        .flatMap((request) => request.opts.ephemeralContext ?? [])
+        .filter((part): part is string => typeof part === "string" && part.length > 0);
       const result = await runToolLoop({
         sessionId: record.id,
         turnId,
         messages: record.messages,
         systemPrompt,
+        ...(ephemeralContext.length > 0 ? { ephemeralContext } : {}),
         broker,
         grant,
         brokerUrl: brokerUrl(),
@@ -1649,6 +1653,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           item.message,
           {
             ...(item.context !== undefined ? { context: item.context } : {}),
+            ...(item.ephemeralContext !== undefined
+              ? { ephemeralContext: item.ephemeralContext }
+              : {}),
             ...(item.auth !== undefined ? { auth: item.auth } : {}),
             ...(item.state !== undefined ? { state: item.state } : {}),
           },
@@ -1830,6 +1837,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const pending = sessions.enqueuePendingTurn(record, {
       message: userMessage,
       ...(opts.context !== undefined ? { context: opts.context } : {}),
+      ...(opts.ephemeralContext !== undefined
+        ? { ephemeralContext: opts.ephemeralContext }
+        : {}),
       ...(opts.auth !== undefined ? { auth: opts.auth } : {}),
       ...(opts.state && typeof opts.state === "object"
         ? { state: opts.state as Record<string, unknown> }
@@ -1859,6 +1869,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             item.message,
             {
               ...(item.context !== undefined ? { context: item.context } : {}),
+              ...(item.ephemeralContext !== undefined
+                ? { ephemeralContext: item.ephemeralContext }
+                : {}),
               ...(item.auth !== undefined ? { auth: item.auth } : {}),
               ...(item.state !== undefined ? { state: item.state } : {}),
             },
