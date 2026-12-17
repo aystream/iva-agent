@@ -275,6 +275,54 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tool list_messages timed out", err_log)
         self.assertIn("slow tool get_history finished", err_log)
 
+    async def test_write_tool_timeout_forbids_blind_retry_and_uploads_get_double_budget(self):
+        async def stalled_send() -> str:
+            await asyncio.sleep(0.5)
+            return "sent"
+
+        async def slow_upload() -> str:
+            await asyncio.sleep(0.16)
+            return "uploaded"
+
+        mcp = _FakeMcp(
+            [
+                SimpleNamespace(
+                    name="send_message",
+                    title=None,
+                    description="Send message",
+                    inputSchema={"properties": {}, "required": []},
+                    annotations=None,
+                    icons=None,
+                    meta=None,
+                    outputSchema=None,
+                ),
+                SimpleNamespace(
+                    name="send_file",
+                    title=None,
+                    description="Send file",
+                    inputSchema={"properties": {}, "required": []},
+                    annotations=None,
+                    icons=None,
+                    meta=None,
+                    outputSchema=None,
+                ),
+            ]
+        )
+        await install_tool_contracts(
+            mcp,
+            {"send_message": stalled_send, "send_file": slow_upload},
+            lambda _account: None,
+            tool_timeout_seconds=0.12,
+            slow_log_seconds=0,
+        )
+        with self.assertRaises(TimeoutError) as ctx:
+            await mcp._fns["send_message"]()
+        self.assertIn("Do NOT blindly retry", str(ctx.exception))
+        self.assertIn("get_history/list_messages", str(ctx.exception))
+        self.assertNotIn("Retry once", str(ctx.exception))
+        # send_file receives 2x timeout (0.24s) so a 0.16s upload finishes cleanly.
+        self.assertEqual(await mcp._fns["send_file"](), "uploaded")
+
     async def test_require_cap_header_skips_scripts_and_caps_agent_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = '{"results": [' + ",".join(f'{{"id": {i}, "text": "hello"}}' for i in range(120)) + "]}"

@@ -1501,13 +1501,14 @@ test("REPAIR1: Watch and Brief omit obsolete login status from their prompts", a
   }
 });
 
-test("Brief retries on transient turn failure and releases slot if all attempts fail", async () => {
+test("Brief retries on transient turn failure, deduplicates failure notices across ticks, and aborts sleep on signal", async () => {
   let attempts = 0;
   const sleeps: number[] = [];
   const h = harness();
   h.config = { ...PROACTIVE_DEFAULTS, briefTimes: ["12:00"] };
   const deps: TickDeps = {
     ...h.deps,
+    briefRetryMs: [60_000, 180_000],
     sleep: (ms) => {
       sleeps.push(ms);
       return Promise.resolve();
@@ -1525,12 +1526,14 @@ test("Brief retries on transient turn failure and releases slot if all attempts 
   assert.deepEqual(sleeps, [60_000]);
   assert.deepEqual(h.sent, ["Доброе утро!"]);
 
-  // If every retry fails, the brief slot is released so the next tick within 3h can retry.
+  // All attempts fail: slot released + owner notified ONCE; next tick 30m later retries
+  // silently without sending a duplicate failure message.
   const h2 = harness();
   h2.config = { ...PROACTIVE_DEFAULTS, briefTimes: ["12:00"] };
   const sleeps2: number[] = [];
   const deps2: TickDeps = {
     ...h2.deps,
+    briefRetryMs: [60_000, 180_000],
     sleep: (ms) => {
       sleeps2.push(ms);
       return Promise.resolve();
@@ -1540,5 +1543,36 @@ test("Brief retries on transient turn failure and releases slot if all attempts 
   assert.equal(await runProactiveTick(NOON, deps2), 1);
   assert.deepEqual(sleeps2, [60_000, 180_000]);
   assert.deepEqual(readState(h2).briefDone.slots, []);
+  assert.deepEqual(readState(h2).briefFailureNotified, {
+    day: "2026-10-05",
+    slots: [0],
+  });
   assert.equal(h2.sent.length, 1);
+
+  assert.equal(await runProactiveTick(NOON + 30 * MIN, deps2), 1);
+  assert.deepEqual(readState(h2).briefDone.slots, []);
+  assert.equal(
+    h2.sent.length,
+    1,
+    "subsequent tick in the 3h window must not spam duplicate failure notices",
+  );
+
+  // Real sleep wakes immediately when deps.signal aborts, notifies once, and releases slot.
+  const h3 = harness();
+  h3.config = { ...PROACTIVE_DEFAULTS, briefTimes: ["12:00"] };
+  const ac = new AbortController();
+  const started = Date.now();
+  const deps3: TickDeps = {
+    ...h3.deps,
+    briefRetryMs: [60_000],
+    signal: ac.signal,
+    runTurn: () => {
+      setTimeout(() => ac.abort(), 25);
+      return Promise.resolve(turn("provider down", "failed"));
+    },
+  };
+  assert.equal(await runProactiveTick(NOON, deps3), 1);
+  assert.ok(Date.now() - started < 2_000, "sleepFor must abort immediately on signal");
+  assert.deepEqual(readState(h3).briefDone.slots, []);
+  assert.equal(h3.sent.length, 1);
 });

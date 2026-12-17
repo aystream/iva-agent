@@ -55,6 +55,11 @@ export type ProactiveState = {
     readonly day: string;
     readonly slots: readonly number[];
   };
+  /** Optional in v1: Brief slots whose failure was already reported today; older versions ignore it. */
+  readonly briefFailureNotified?: {
+    readonly day: string;
+    readonly slots: readonly number[];
+  };
   readonly failuresSeenUpToMs: number;
   readonly insight?: InsightState;
 };
@@ -141,6 +146,8 @@ function isState(value: Record<string, unknown>): boolean {
     isDayCount(value.wakes) &&
     isDayCount(value.modelWakes) &&
     isBriefDone(value.briefDone) &&
+    (value.briefFailureNotified === undefined ||
+      isBriefDone(value.briefFailureNotified)) &&
     isInsight(value.insight) &&
     typeof value.failuresSeenUpToMs === "number" &&
     Number.isFinite(value.failuresSeenUpToMs)

@@ -37,7 +37,7 @@ import {
   type OutboundTextPath,
 } from "./outbound-text.ts";
 import { traceAutoMemoryUsed, traceOutboundGate } from "./trace.ts";
-import { parseTelegramDirectives } from "./telegram-delivery.ts";
+import { stripTelegramControlTags } from "./telegram-delivery.ts";
 import {
   hasRichButtons,
   htmlToPlain,
@@ -250,9 +250,10 @@ export async function sendThroughOutbox(
   if (typeof message !== "string") {
     throw new TypeError("Outbox message must be a string");
   }
-  // Вырезаем служебные теги (<memory-used>, <telegram-reaction>, маркеры доставки)
-  // на самом шве, чтобы они не могли просочиться ни через один путь доставки (включая cron/brief).
-  const directives = parseTelegramDirectives(message);
+  // Вырезаем служебные теги (<memory-used>, <telegram-reaction>) на самом шве,
+  // чтобы они не просочились ни через один путь доставки (включая cron/brief),
+  // не затрагивая маркеры хода в произвольных текстах (`iva post` и т.п.).
+  const directives = stripTelegramControlTags(message);
   if (directives.memoryUsed !== null) {
     traceAutoMemoryUsed(directives.memoryUsed);
   }

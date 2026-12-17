@@ -2530,6 +2530,7 @@ await test("opencodeFetch нормализует SSE-чанк и JSON с choices
   const encoder = new TextEncoder();
   const payload = [
     'data: {"id":"","object":"","created":0,"model":"deepseek-v4.1-flash","choices":null}\n\n',
+    'data: {"id":"n2","choices":null,"error":null}\n\n',
     'data: {"id":"1","choices":[{"index":0,"delta":{"content":"Привет"}}]}\n\n',
     'data: {"error":{"message":"upstream"},"choices":null}\n\n',
     "data: [DONE]\n\n",
@@ -2556,6 +2557,7 @@ await test("opencodeFetch нормализует SSE-чанк и JSON с choices
   );
   const sseText = await sseRes.text();
   assert.match(sseText, /"model":"deepseek-v4\.1-flash","choices":\[\]/u);
+  assert.match(sseText, /"id":"n2","choices":\[\],"error":null/u);
   assert.match(sseText, /"content":"Привет"/u);
   assert.match(sseText, /"error":\{"message":"upstream"\},"choices":null/u);
   assert.match(sseText, /data: \[DONE\]/u);

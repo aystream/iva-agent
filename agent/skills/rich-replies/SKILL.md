@@ -129,7 +129,8 @@ outside and fold the breakdown, long lists, or logs into
 
 When the user sends a pure acknowledgement, thanks, or reaction in chat that
 needs no words back, reply with ONLY `<telegram-reaction>EMOJI</telegram-reaction>`
-(nothing before or after the tag). Use standard Telegram reaction emojis only:
+(nothing before or after the tag, except an optional trailing `<memory-used>`
+tag when prompted). Use standard Telegram reaction emojis only:
 `👍`, `👎`, `❤️`, `🔥`, `👏`, `😁`, `🤔`, `🤯`, `🎉`, `🙏`, `👌`, `💯`, `🤣`,
 `⚡`, `🏆`, `👀`, `🤝`, `🫡`, `😎`, `🤷`. Never use `<telegram-reaction>` when
 a real answer or confirmation is needed, never combine it with text, and never

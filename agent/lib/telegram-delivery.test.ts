@@ -6,6 +6,7 @@ import {
   parseTelegramDelivery,
   parseTelegramDirectives,
   parseTelegramQuiet,
+  stripTelegramControlTags,
 } from "./telegram-delivery.ts";
 
 void test("a reply without a marker uses ordinary delivery", () => {
@@ -79,22 +80,34 @@ void test("extractMemoryUsed strips closed and unclosed tags and deduplicates re
     memoryUsed: [],
   });
   assert.deepEqual(
-    extractMemoryUsed("Ответ\n<memory-used>cards/a.md\ncards/b"),
+    extractMemoryUsed("Ответ\n<memory-used>cards/a.md, cards/b"),
     {
       text: "Ответ",
       memoryUsed: [],
     },
   );
+  // Буквальное упоминание <memory-used> в середине текста не должно обрезать последующие строки.
+  assert.deepEqual(
+    extractMemoryUsed("Тег <memory-used> служебный.\nОстальной ответ."),
+    {
+      text: "Тег <memory-used> служебный.\nОстальной ответ.",
+      memoryUsed: [],
+    },
+  );
 });
 
-void test("parseTelegramDirectives handles reactions, VS16 normalization, fallbacks, and combined directives", () => {
+void test("parseTelegramDirectives handles reactions, Bot API canonical emoji, fallbacks, and directive order", () => {
   assert.deepEqual(
     parseTelegramDirectives("<telegram-reaction>👍</telegram-reaction>"),
     { text: "", silent: false, reaction: "👍", memoryUsed: null },
   );
   assert.deepEqual(
+    parseTelegramDirectives("<telegram-reaction>❤️</telegram-reaction>"),
+    { text: "", silent: false, reaction: "❤", memoryUsed: null },
+  );
+  assert.deepEqual(
     parseTelegramDirectives("<telegram-reaction>❤</telegram-reaction>"),
-    { text: "", silent: false, reaction: "❤️", memoryUsed: null },
+    { text: "", silent: false, reaction: "❤", memoryUsed: null },
   );
   assert.deepEqual(
     parseTelegramDirectives("<telegram-reaction>🚀</telegram-reaction>"),
@@ -115,6 +128,30 @@ void test("parseTelegramDirectives handles reactions, VS16 normalization, fallba
       silent: true,
       reaction: "👌",
       memoryUsed: ["cards/notes/ok.md"],
+    },
+  );
+  // <memory-used> перед <!-- iva:none --> не ломает requireChatReply и не теряет телеметрию.
+  assert.deepEqual(
+    parseTelegramDirectives(
+      "<memory-used>cards/a.md</memory-used>\n<!-- iva:none -->\nОтвет",
+      { requireChatReply: true },
+    ),
+    {
+      text: "Ответ",
+      silent: false,
+      reaction: null,
+      memoryUsed: ["cards/a.md"],
+    },
+  );
+  // stripTelegramControlTags не трогает буквальный <!-- iva:none --> в постах Outbox.
+  assert.deepEqual(
+    stripTelegramControlTags(
+      "Пост <!-- iva:none -->\n<memory-used>cards/a.md</memory-used>",
+    ),
+    {
+      text: "Пост <!-- iva:none -->",
+      reaction: null,
+      memoryUsed: ["cards/a.md"],
     },
   );
 });

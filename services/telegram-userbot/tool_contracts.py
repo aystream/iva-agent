@@ -35,6 +35,36 @@ _TRUTHY_HEADER_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSY_HEADER_VALUES = frozenset({"0", "false", "no", "off"})
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 
+# Non-idempotent / side-effectful Telegram tools: never tell the model to blindly
+# retry on timeout (the request may already have reached Telegram), and allow extra
+# time for media uploads.
+WRITE_TOOLS = frozenset({
+    "send_message",
+    "reply_to_message",
+    "edit_message",
+    "delete_message",
+    "forward_message",
+    "forward_messages",
+    "send_file",
+    "send_voice",
+    "send_reaction",
+    "create_group",
+    "create_channel",
+    "invite_to_group",
+    "join_chat_by_link",
+    "leave_chat",
+    "pin_message",
+    "unpin_message",
+    "block_user",
+    "unblock_user",
+    "add_contact",
+    "delete_contact",
+    "update_profile",
+    "create_poll",
+    "mark_as_read",
+})
+UPLOAD_WRITE_TOOLS = frozenset({"send_file", "send_voice"})
+
 # The parameters upstream's @validate_id accepts as an integer id or a username.
 ENTITY_FIELDS = frozenset({
     "allow_users", "channel", "chat_id", "contact_id", "disallow_users",
@@ -336,14 +366,25 @@ def _contract_function(
         result = fn(*args, **kwargs)
         if inspect.isawaitable(result):
             if tool_timeout_seconds > 0:
+                effective_timeout = (
+                    tool_timeout_seconds * 2.0
+                    if tool_name in UPLOAD_WRITE_TOOLS
+                    else tool_timeout_seconds
+                )
                 try:
-                    resolved = await asyncio.wait_for(result, timeout=tool_timeout_seconds)
+                    resolved = await asyncio.wait_for(result, timeout=effective_timeout)
                 except asyncio.TimeoutError:
                     elapsed = time.monotonic() - started
                     print(
                         f"telegram-userbot: tool {tool_name} timed out after {elapsed:.1f}s",
                         file=sys.stderr,
                     )
+                    if tool_name in WRITE_TOOLS:
+                        raise TimeoutError(
+                            f"telegram-userbot write tool '{tool_name}' timed out after {elapsed:.1f}s — "
+                            "the action MAY already have reached Telegram. Do NOT blindly retry; "
+                            "first inspect get_history/list_messages before resending or inform the owner."
+                        ) from None
                     raise TimeoutError(
                         f"telegram-userbot tool '{tool_name}' timed out after {elapsed:.1f}s "
                         "(possible Telegram/network stall). Retry once with a smaller limit or inform the owner."

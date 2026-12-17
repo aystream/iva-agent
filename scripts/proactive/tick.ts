@@ -150,6 +150,12 @@ export type TickDeps = {
   readonly draftTree?: (name: string) => Promise<string | null>;
   /** Токены ходов Watch, Brief и Insight за сегодня (data/usage.jsonl); зовётся при Ceiling > 0. */
   readonly spentToday?: () => Promise<number>;
+  /**
+   * Паузы перед повтором упавшего Brief в том же прогоне; нет или пусто — без повтора и без
+   * освобождения слота (контракт upstream и тестов). В production `main()` ставит
+   * `BRIEF_TURN_RETRY_MS`, если не задано `PROACTIVE_BRIEF_RETRY=0`.
+   */
+  readonly briefRetryMs?: readonly number[];
   /** Пауза перед повтором хода Brief; нет — настоящий таймер, тесты подставляют пустой. */
   readonly sleep?: (ms: number) => Promise<void>;
   readonly writeState?: typeof writeProactiveState;
@@ -164,12 +170,28 @@ type Candidate = WatchItem & {
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const sleepFor = (deps: TickDeps, ms: number): Promise<void> =>
-  deps.sleep
-    ? deps.sleep(ms)
-    : new Promise<void>((resolve) => {
-        setTimeout(resolve, ms);
-      });
+const isAborted = (signal: AbortSignal | undefined): boolean =>
+  signal?.aborted === true;
+
+async function sleepFor(deps: TickDeps, ms: number): Promise<void> {
+  if (isAborted(deps.signal)) return;
+  if (deps.sleep) {
+    await deps.sleep(ms);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const signal = deps.signal;
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /** Брошенное исключение источника — та же ошибка проверки: тик не падает, пункт `check:` есть. */
 async function checkSafely(
@@ -907,13 +929,43 @@ function afterDelivery(
     : next;
 }
 
+async function notifyTurnFailure(
+  deps: TickDeps,
+  what: "watch" | "brief" | "insight",
+  cause: string,
+  trace: ReminderTurn["trace"] | undefined,
+  log: (line: string) => void,
+): Promise<void> {
+  const tr = await deps.translate();
+  const reasonText = describeTurnFailure(cause, tr);
+  await deliver(
+    plainParts([
+      tr(
+        `The review was not prepared — outcome not received: ${reasonText}.`,
+        `Обзор не собран — итог не получен: ${reasonText}.`,
+      ),
+    ]),
+    (part) => deps.send(part, what, { trace }),
+    log,
+  );
+}
+
 /** Ход модели; провал или отмена — null и причина в журнале, финальный текст не выбрасывается. */
 async function turnText(
   deps: TickDeps,
   prompt: string,
   what: "watch" | "brief" | "insight",
   log: (line: string) => void,
-  { notifyFailure = true }: { readonly notifyFailure?: boolean } = {},
+  {
+    notifyFailure = true,
+    onFailure,
+  }: {
+    readonly notifyFailure?: boolean;
+    readonly onFailure?: (failure: {
+      readonly cause: string;
+      readonly trace?: ReminderTurn["trace"];
+    }) => void;
+  } = {},
 ): Promise<{ text: string; trace?: ReminderTurn["trace"] } | null> {
   let turn: ReminderTurn;
   try {
@@ -933,19 +985,11 @@ async function turnText(
       return { text: "", trace: turn.trace };
     }
     log(`proactive: ${what} turn failed: ${cause}`);
-    if (!turn.cancelled && (notifyFailure || deps.signal?.aborted === true)) {
-      const tr = await deps.translate();
-      const reasonText = describeTurnFailure(cause, tr);
-      await deliver(
-        plainParts([
-          tr(
-            `The review was not prepared — outcome not received: ${reasonText}.`,
-            `Обзор не собран — итог не получен: ${reasonText}.`,
-          ),
-        ]),
-        (part) => deps.send(part, what, { trace: turn.trace }),
-        log,
-      );
+    if (!turn.cancelled) {
+      onFailure?.({ cause, trace: turn.trace });
+      if (notifyFailure) {
+        await notifyTurnFailure(deps, what, cause, turn.trace, log);
+      }
     }
     return null;
   }
@@ -1098,26 +1142,52 @@ async function brief(
     previous,
     birthdays: remaining,
   });
+  const retries = deps.briefRetryMs ?? [];
   let turn: { text: string; trace?: ReminderTurn["trace"] } | null = null;
-  for (let attempt = 0; attempt <= BRIEF_TURN_RETRY_MS.length; attempt++) {
-    const last = attempt === BRIEF_TURN_RETRY_MS.length;
-    turn =
-      deps.signal?.aborted === true
+  if (retries.length === 0) {
+    turn = await turnText(deps, prepared.prompt, "brief", log);
+    if (turn === null) return { state: claimed, failed: true, ackSaveFailed: false };
+  } else {
+    let lastFailure: { readonly cause: string; readonly trace?: ReminderTurn["trace"] } | null =
+      null;
+    for (let attempt = 0; attempt <= retries.length; attempt++) {
+      const last = attempt === retries.length;
+      turn = isAborted(deps.signal)
         ? null
         : await turnText(deps, prepared.prompt, "brief", log, {
-            notifyFailure: last,
+            notifyFailure: false,
+            onFailure: (failure) => {
+              lastFailure = failure;
+            },
           });
-    if (turn !== null || last || deps.signal?.aborted === true) break;
-    const delay = BRIEF_TURN_RETRY_MS[attempt] ?? 0;
-    log(`proactive: brief turn retry in ${Math.round(delay / 1000)}s`);
-    await sleepFor(deps, delay);
-  }
-  if (turn === null) {
-    // Заявка без подтверждённой доставки возвращается в очередь (brief release),
-    // чтобы следующий тик в пределах 3-часового окна повторил Brief.
-    if (!(await save(deps, state, "brief release", log)))
-      return { state: claimed, failed: true, ackSaveFailed: false };
-    return { state, failed: true, ackSaveFailed: false };
+      if (turn !== null || last || isAborted(deps.signal)) break;
+      const delay = retries[attempt] ?? 0;
+      log(`proactive: brief turn retry in ${Math.round(delay / 1000)}s`);
+      await sleepFor(deps, delay);
+      if (isAborted(deps.signal)) break;
+    }
+    if (turn === null) {
+      const notifiedToday =
+        state.briefFailureNotified?.day === day ? state.briefFailureNotified.slots : [];
+      let releasedState: ProactiveState = state;
+      if (lastFailure !== null && !notifiedToday.includes(slot)) {
+        const failure: { readonly cause: string; readonly trace?: ReminderTurn["trace"] } =
+          lastFailure;
+        await notifyTurnFailure(deps, "brief", failure.cause, failure.trace, log);
+        releasedState = {
+          ...state,
+          briefFailureNotified: {
+            day,
+            slots: [...new Set([...notifiedToday, slot])].sort((a, b) => a - b),
+          },
+        };
+      }
+      // Заявка без подтверждённой доставки возвращается в очередь (brief release),
+      // чтобы следующий тик в пределах 3-часового окна повторил Brief без повторного спама.
+      if (!(await save(deps, releasedState, "brief release", log)))
+        return { state: claimed, failed: true, ackSaveFailed: false };
+      return { state: releasedState, failed: true, ackSaveFailed: false };
+    }
   }
   let parts = partsForDelivery(turn.text, prepared.birthdayKeys);
   if (parts.length === 0 && slot === 0) {
@@ -1616,6 +1686,8 @@ export async function main(
           0,
           12,
         ),
+      briefRetryMs:
+        env.PROACTIVE_BRIEF_RETRY === "0" ? [] : BRIEF_TURN_RETRY_MS,
       ...overrides,
     });
   } finally {

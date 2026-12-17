@@ -270,7 +270,7 @@ function normalizeNullChoicesJson(raw: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return undefined;
-    if (parsed.choices !== null || parsed.error !== undefined) return undefined;
+    if (parsed.choices !== null || parsed.error != null) return undefined;
     return JSON.stringify({ ...parsed, choices: [] });
   } catch {
     return undefined;

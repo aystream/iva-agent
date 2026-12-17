@@ -108,18 +108,26 @@ async function gigaTranscribe(audio: ArrayBuffer): Promise<string> {
     new Blob([audio], { type: "application/octet-stream" }),
     "audio",
   );
+  const token = process.env.GIGA_ASR_TOKEN?.trim();
+  const headers: Record<string, string> = token ? { "X-API-Key": token } : {};
   const res = await fetch(
     `${base}/transcribe?model=${encodeURIComponent(model)}`,
     {
       method: "POST",
-      headers: { "X-API-Key": process.env.GIGA_ASR_TOKEN ?? "" },
+      headers,
       body: form,
       signal: AbortSignal.timeout(GIGA_TIMEOUT_MS),
     },
   );
   if (!res.ok) throw new Error(`GigaASR HTTP ${res.status}`);
-  const json = (await res.json()) as { text?: string };
-  return json.text ?? "";
+  const json = (await res.json()) as { text?: unknown };
+  if (typeof json.text !== "string") {
+    throw new Error("GigaASR returned JSON without text string");
+  }
+  if (audio.byteLength > 0 && json.text.trim().length === 0) {
+    console.warn("[transcribe] GigaASR вернул пустой текст для непустого аудио");
+  }
+  return json.text;
 }
 
 export async function transcribe(audio: ArrayBuffer): Promise<string> {

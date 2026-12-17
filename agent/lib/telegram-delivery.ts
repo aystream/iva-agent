@@ -1,7 +1,7 @@
 import { NONE_MARKER, SILENT_MARKER, turnMarker } from "eve/core/turn-outcome";
 
 const MEMORY_USED_TAG = /<memory-used>([\s\S]*?)<\/memory-used>/giu;
-const MEMORY_USED_UNCLOSED = /<memory-used>[\s\S]*$/iu;
+const MEMORY_USED_UNCLOSED = /<memory-used>[^\n]*$/iu;
 const REACTION_EXACT =
   /^<telegram-reaction>\s*([^<\s]{1,16})\s*<\/telegram-reaction>$/iu;
 const REACTION_ANY = /<telegram-reaction>([\s\S]*?)<\/telegram-reaction>/giu;
@@ -10,11 +10,11 @@ const REACTION_UNCLOSED = /<telegram-reaction>[^\n]*$/iu;
 const MAX_MEMORY_USED_REFS = 10;
 const MAX_MEMORY_USED_REF_LEN = 200;
 
-/** Стандартный набор эмодзи-реакций, которые принимает Telegram Bot API `setMessageReaction`. */
+/** Стандартный набор эмодзи-реакций Telegram Bot API `ReactionTypeEmoji` (канонические формы без VS16). */
 export const TELEGRAM_REACTION_EMOJI: ReadonlySet<string> = new Set([
   "👍",
   "👎",
-  "❤️",
+  "❤",
   "🔥",
   "🥰",
   "👏",
@@ -36,7 +36,7 @@ export const TELEGRAM_REACTION_EMOJI: ReadonlySet<string> = new Set([
   "🥴",
   "😍",
   "🐳",
-  "❤️‍🔥",
+  "❤‍🔥",
   "🌚",
   "🌭",
   "💯",
@@ -63,12 +63,12 @@ export const TELEGRAM_REACTION_EMOJI: ReadonlySet<string> = new Set([
   "😇",
   "😨",
   "🤝",
-  "✍️",
+  "✍",
   "🤗",
   "🫡",
   "🎅",
   "🎄",
-  "☃️",
+  "☃",
   "💅",
   "🤪",
   "🗿",
@@ -81,9 +81,9 @@ export const TELEGRAM_REACTION_EMOJI: ReadonlySet<string> = new Set([
   "🙊",
   "😎",
   "👾",
-  "🤷‍♂️",
+  "🤷‍♂",
   "🤷",
-  "🤷‍♀️",
+  "🤷‍♀",
   "😡",
 ]);
 
@@ -91,8 +91,6 @@ function normalizeReactionEmoji(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (TELEGRAM_REACTION_EMOJI.has(trimmed)) return trimmed;
-  const withVs16 = `${trimmed}\uFE0F`;
-  if (TELEGRAM_REACTION_EMOJI.has(withVs16)) return withVs16;
   const withoutVs16 = trimmed.replaceAll("\uFE0F", "");
   if (TELEGRAM_REACTION_EMOJI.has(withoutVs16)) return withoutVs16;
   return null;
@@ -136,6 +134,52 @@ export type TelegramDirectives = {
   readonly memoryUsed: readonly string[] | null;
 };
 
+function extractReactionTag(text: string): {
+  readonly text: string;
+  readonly reaction: string | null;
+} {
+  const trimmed = text.trim();
+  const exact = REACTION_EXACT.exec(trimmed);
+  if (exact) {
+    const valid = normalizeReactionEmoji(exact[1]);
+    if (valid) return { text: "", reaction: valid };
+    return { text: exact[1].trim(), reaction: null };
+  }
+
+  if (!/<telegram-reaction>/iu.test(text)) {
+    return { text, reaction: null };
+  }
+
+  let fallbackEmoji = "";
+  let stripped = text.replace(REACTION_ANY, (_m, body: string) => {
+    if (!fallbackEmoji) fallbackEmoji = body.trim();
+    return "";
+  });
+  stripped = stripped.replace(REACTION_UNCLOSED, "").trim();
+  if (!stripped && fallbackEmoji) {
+    const valid = normalizeReactionEmoji(fallbackEmoji);
+    if (valid) return { text: "", reaction: valid };
+    return { text: fallbackEmoji, reaction: null };
+  }
+  return { text: stripped, reaction: null };
+}
+
+/**
+ * Вырезает только служебные теги `<memory-used>` и `<telegram-reaction>` без разбора
+ * маркеров хода (`<!-- iva:none -->` / `<!-- iva:silent -->`): используется на шве Outbox,
+ * чтобы защитить любые пути доставки (включая `iva post` и cron), не обнуляя произвольные
+ * тексты с буквальными HTML-комментариями.
+ */
+export function stripTelegramControlTags(message: string): {
+  readonly text: string;
+  readonly reaction: string | null;
+  readonly memoryUsed: readonly string[] | null;
+} {
+  const { text: afterMemory, memoryUsed } = extractMemoryUsed(message);
+  const { text, reaction } = extractReactionTag(afterMemory);
+  return { text, reaction, memoryUsed };
+}
+
 /**
  * Разбирает все служебные директивы ответа (`<!-- iva:silent -->`, `<!-- iva:none -->`,
  * `<memory-used>`, `<telegram-reaction>`) и гарантирует, что сырые теги не доедут до Telegram.
@@ -144,38 +188,13 @@ export function parseTelegramDirectives(
   message: string,
   options: { requireChatReply?: boolean } = {},
 ): TelegramDirectives {
+  const { text: afterMemory, memoryUsed } = extractMemoryUsed(message);
   const { text: afterDelivery, silent } = parseTelegramDelivery(
-    message,
+    afterMemory,
     options,
   );
-  const { text: afterMemory, memoryUsed } = extractMemoryUsed(afterDelivery);
-  const trimmed = afterMemory.trim();
-
-  const exact = REACTION_EXACT.exec(trimmed);
-  if (exact) {
-    const valid = normalizeReactionEmoji(exact[1]);
-    if (valid) {
-      return { text: "", silent, reaction: valid, memoryUsed };
-    }
-    return { text: exact[1].trim(), silent, reaction: null, memoryUsed };
-  }
-
-  if (!/<telegram-reaction>/iu.test(afterMemory)) {
-    return { text: afterMemory, silent, reaction: null, memoryUsed };
-  }
-
-  let fallbackEmoji = "";
-  let stripped = afterMemory.replace(REACTION_ANY, (_m, body: string) => {
-    if (!fallbackEmoji) fallbackEmoji = body.trim();
-    return "";
-  });
-  stripped = stripped.replace(REACTION_UNCLOSED, "").trim();
-  if (!stripped && fallbackEmoji) {
-    const valid = normalizeReactionEmoji(fallbackEmoji);
-    if (valid) return { text: "", silent, reaction: valid, memoryUsed };
-    return { text: fallbackEmoji, silent, reaction: null, memoryUsed };
-  }
-  return { text: stripped, silent, reaction: null, memoryUsed };
+  const { text, reaction } = extractReactionTag(afterDelivery);
+  return { text, silent, reaction, memoryUsed };
 }
 
 /** Extract the delivery choice from a model reply before it reaches the Outbox. */
