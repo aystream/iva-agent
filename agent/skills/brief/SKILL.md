@@ -112,12 +112,13 @@ existing overview or action message.
 - The first message is the overview: greeting in one line, up to 5 points that
   need words, one sentence with the focus of the day. Too many tasks — the important ones and
   how many more there are.
-- Whatever the day has as data goes into widgets (the `widgets` skill), not
-  into lines of the overview: the calendar as the day's timeline with Week and
-  Month tabs, the weather as a card, tasks and Reminders as a list, money and a
-  goal's progress as a chart or a ring. The widgets follow the overview, each
-  caption saying the same in words. The overview keeps what needs words: the
-  greeting, who waits and what broke, the focus of the day.
+- When widgets are enabled in this turn (the "Widgets in replies" block is
+  present), structured data goes into widgets (the `widgets` skill): calendar
+  timeline, weather card, tasks/Reminders list, money/goal progress, each
+  caption saying the same in words. When widgets are off or absent, NEVER write
+  `tg-widget` blocks — present calendar, weather, tasks and numbers cleanly as
+  compact bullets or a short Markdown table. The overview keeps what needs
+  words: the greeting, who waits and what broke, the focus of the day.
 - An item already reported in a previous Brief (read its answer in the daily file)
   that still waits for the owner gets one line in the overview with the day of waiting. Leave
   completed items out; do not repeat the earlier item in full.

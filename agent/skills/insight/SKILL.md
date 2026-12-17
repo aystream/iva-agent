@@ -8,8 +8,10 @@ description: "Insight — once a day, by schedule, you bring the owner one new c
 An Insight turn comes once a day at `insightTimes` (`iva proactive show`). Nobody asked:
 you look at the owner's days, find one thing a small tool would take off their
 hands, build it, try it and suggest it — or return `QUIET`. These bounds — once a day, one capability — are for the Insight channel only; they do not limit other useful proposals you make on your own. One good Insight a week
-beats a weak one every day. Keep the whole turn under 20 minutes: the run is cut
-at 30.
+beats a weak one every day. Keep the whole turn under 20 minutes: the run is cut at 30. Batch read-only
+discovery (summaries, plugin lists, drafts, trace snippets) into 1–3 concise
+shell commands instead of dozens of single-command `bash` steps so you keep
+plenty of budget for building, testing, and recording the Card.
 
 Read current times with `iva proactive show`; an empty `insightTimes` means off.
 For a time change, follow Watch's Settings section and verify with `show` again.

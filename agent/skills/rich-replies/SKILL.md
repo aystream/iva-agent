@@ -19,21 +19,21 @@ This skill is about the reply in the **current chat**. A post to another chat
 
 Use them when they carry meaning the reader would otherwise have to dig out:
 
-| Reader's need                                                        | Use                                                       | Don't                              |
-| -------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------- |
-| Compare 3+ things by 2+ attributes                                   | table                                                     | a table for two numbers            |
-| Long answer with sections                                            | `##` headings                                             | headings in a three-line reply     |
-| Optional depth (logs, raw data, method)                              | `<details>` fold                                          | hide the answer itself             |
-| Source or aside                                                      | footnote `[^1]`                                           | footnotes instead of a link        |
-| Formula                                                              | `$x^2$`, `$$…$$`                                          | LaTeX for "2 + 2"                  |
-| Step status, checklist                                               | `- [ ]` / `- [x]`                                         | task list for prose                |
-| Picture or several by public URL                                     | image line, `<tg-collage>`, `<tg-slideshow>`              | local file paths (use `rich-post`) |
-| Place                                                                | `<tg-map>`                                                | a map for a city name              |
-| A moment in the reader's time zone                                   | `<tg-time>`                                               | for "tomorrow" in prose            |
-| Next step, choice, link, copyable value                              | **buttons** under a question (below)                      | buttons on every reply             |
-| A calendar, the weather, a wait, a list of things, numbers, progress | a **widget** (`widgets` skill): a live card in the bubble | lines of text or a table for them  |
+| Reader's need                                                        | Use                                                                                                                     | Don't                                   |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Compare 2+ options, prices, models, stores, or attributes            | compact Markdown table (2-4 columns)                                                                                    | a table for a single-column list        |
+| Long answer with sections                                            | `##` headings                                                                                                           | headings in a three-line reply          |
+| Optional depth (logs, raw data, method)                              | `<details>` fold                                                                                                        | hide the answer itself                  |
+| Source or aside                                                      | footnote `[^1]`                                                                                                         | footnotes instead of a link             |
+| Formula                                                              | `$x^2$`, `$$…$$`                                                                                                        | LaTeX for "2 + 2"                       |
+| Step status, checklist                                               | `- [ ]` / `- [x]`                                                                                                       | task list for prose                     |
+| Picture or several by public URL                                     | image line, `<tg-collage>`, `<tg-slideshow>`                                                                            | local file paths (use `rich-post`)      |
+| Place                                                                | `<tg-map>`                                                                                                              | a map for a city name                   |
+| A moment in the reader's time zone                                   | `<tg-time>`                                                                                                             | for "tomorrow" in prose                 |
+| Next step, choice, link, copyable value                              | **buttons** under a question (below)                                                                                    | buttons on every reply                  |
+| A calendar, the weather, a wait, a list of things, numbers, progress | a **widget** (`widgets` skill) **only when widgets are enabled in this turn**; otherwise bullets or a compact text list | `tg-widget` blocks when widgets are off |
 
-Data goes into a widget first; the constructs above are for what stays in words.
+When widgets are enabled in this turn, data goes into a widget first; when widgets are off or absent, NEVER write `tg-widget` blocks — use a compact Markdown table (2-4 columns) for comparisons, prices, specs, or numeric breakdowns, and plain bullets for simple lists.
 Talk stays plain text. Rich formatting is for structure, not decoration: one
 heading level per answer, one table per comparison, one row of buttons per
 decision.
@@ -112,6 +112,28 @@ Rules: table cells hold inline formatting only; formulas are raw LaTeX; media
 needs an `https://` URL the Telegram server can fetch; markdown is not parsed
 inside block HTML tags except `<details>`, `<tg-collage>`, `<tg-slideshow>`.
 Escape `*`, `_`, `#`, `|`, `<` in user data you quote (file names, keys, paths).
+
+### Folding long chat answers (~600+ chars)
+
+When an ordinary chat answer exceeds ~600 characters, keep 1–3 takeaway lines
+outside and fold the breakdown, long lists, or logs into
+`<details><summary>Short label</summary>\n...\n</details>`:
+
+- up to 3 folds per message, never nested (`<details>` inside `<details>` breaks
+  rendering);
+- never hide the answer itself or a question for the owner inside a fold;
+- requested documents, digests, and scheduled briefs keep their skill's own
+  structure.
+
+### Emoji reactions (pure acknowledgements)
+
+When the user sends a pure acknowledgement, thanks, or reaction in chat that
+needs no words back, reply with ONLY `<telegram-reaction>EMOJI</telegram-reaction>`
+(nothing before or after the tag). Use standard Telegram reaction emojis only:
+`👍`, `👎`, `❤️`, `🔥`, `👏`, `😁`, `🤔`, `🤯`, `🎉`, `🙏`, `👌`, `💯`, `🤣`,
+`⚡`, `🏆`, `👀`, `🤝`, `🫡`, `😎`, `🤷`. Never use `<telegram-reaction>` when
+a real answer or confirmation is needed, never combine it with text, and never
+use it in scheduled turns (Watch, Brief, Reminder, Insight).
 
 ## Buttons — always under a question, in full-width rows
 
