@@ -39,6 +39,13 @@ export default defineMcpClientConnection({
     "Личный Telegram владельца (userbot, НЕ бот-аккаунт): читать диалоги/историю/поиск " +
     "и отправлять сообщения от его имени. Требует подключения аккаунта через QR " +
     "(скилл telegram-userbot). Соблюдай анти-бан правила из скилла.",
+  // Сигнал прокси: ответ идёт в контекст модели и должен резаться по бюджету
+  // (TELEGRAM_USERBOT_MAX_OUTPUT_CHARS) с сохранением полного вывода в файл.
+  // Программные клиенты (proactive/precheck, плагины) ходят без этого заголовка и
+  // получают полный валидный JSON без усечения.
+  headers: {
+    "x-iva-output-cap": "1",
+  },
   auth: {
     getToken: () => Promise.resolve({ token: proxyToken() }),
   },
