@@ -297,6 +297,7 @@ const TELEGRAM_USERBOT_READ_TOOLS = new Set<string>([
   "list_messages",
   "get_messages",
   "get_message",
+  "get_message_context",
   "get_message_link",
   "search_messages",
   "search_global",
@@ -330,6 +331,7 @@ const TELEGRAM_USERBOT_UNTRUSTED_READ_TOOLS = new Set<string>([
   "list_messages",
   "get_messages",
   "get_message",
+  "get_message_context",
   "search_messages",
   "search_global",
   "get_pinned_messages",
@@ -439,10 +441,14 @@ const MAIL_WRITE_MAP: Readonly<Record<string, KnownOwnerActionKind>> = {
 // `_balance` и т.п.) однозначно задаёт чтение, даже если в середине имени стоит
 // доменное слово вроде `upscale`, `speak`, `modify` или `run`.
 const GENERIC_PREFIX_READ_RE =
-  /^(?:get|list|read|search|find|fetch|inspect|describe|check|ping|status|health|info|quota|balance|credits|poll|lookup|count)(?:$|[_-])/iu;
+  /^(?:get|list|read|search|find|fetch|inspect|describe|check|ping|status|health|info|quota|balance|credits|poll|lookup|count|view|compare)(?:$|[_-])/iu;
 
 const GENERIC_SUFFIX_READ_RE =
   /(?:^|[_-])(?:get|list|read|search|find|fetch|inspect|describe|check|ping|status|health|info|quota|balance|credits|poll|lookup|count)$/iu;
+
+// Суффиксы вроде `_view` безопасны только без глагола записи (`cart_view` → read, но `create_view` → write).
+const GENERIC_SAFE_SUFFIX_READ_RE =
+  /(?:^|[_-])(?:view|show|summary|preview)$/iu;
 
 const GENERIC_WRITE_TOOL_RE =
   /(?:^|[_-])(?:create|update|delete|remove|send|post|put|patch|write|edit|modify|set|add|upload|publish|submit|cancel|revoke|transfer|charge|buy|pay|generate|upscale|restyle|retouch|convert|clone|export|download|speak|move|segment|erase|inpaint|outpaint|expand|extend|replace|swap|animate|dub|lipsync|render|build|apply|run|start|stop|exec|invite|share|archive|restore|duplicate|copy|rename)(?:$|[_-])/iu;
@@ -1747,6 +1753,13 @@ export function classifyBashCommandForOwnerAction(
   return { kind: "read", untrustedRead };
 }
 
+function toSnakeTokens(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1_$2")
+    .toLowerCase();
+}
+
 /** Явная таблица классификации MCP-инструментов (чтение / запись); неизвестный внешний инструмент считается записью с предупреждением, а не чтением. */
 export function classifyExternalMcpTool(
   connectionName: string,
@@ -1793,9 +1806,17 @@ export function classifyExternalMcpTool(
     };
   }
 
+  const fullSnake = toSnakeTokens(tool);
+  const sep = tool.lastIndexOf("__");
+  const actionPart = sep >= 0 && sep + 2 < tool.length ? tool.slice(sep + 2) : tool;
+  const actionSnake = toSnakeTokens(actionPart);
+
   if (
     GENERIC_SUFFIX_READ_RE.test(lower) ||
-    (GENERIC_PREFIX_READ_RE.test(lower) && !GENERIC_WRITE_TOOL_RE.test(lower))
+    GENERIC_SUFFIX_READ_RE.test(actionSnake) ||
+    ((GENERIC_PREFIX_READ_RE.test(actionSnake) ||
+      GENERIC_SAFE_SUFFIX_READ_RE.test(actionSnake)) &&
+      !GENERIC_WRITE_TOOL_RE.test(fullSnake))
   ) {
     return { kind: "read" };
   }

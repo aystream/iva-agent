@@ -254,6 +254,51 @@ test("tool classification treats unknown telegram-userbot tools as fail-closed w
     classifyExternalMcpTool("telegram-userbot", "search_messages", { chat_id: "@alice" }).kind,
     "read",
   );
+  assert.equal(
+    classifyExternalMcpTool("telegram-userbot", "get_message_context", {
+      chat_id: "-1002879619990",
+      message_id: 5748,
+    }).kind,
+    "read",
+  );
+  // Namespaced / PascalCase / safe-suffix read tools on external MCP connections
+  assert.equal(
+    classifyExternalMcpTool("homeassistant", "homeassistant__GetLiveContext", {}).kind,
+    "read",
+  );
+  assert.equal(
+    classifyExternalMcpTool("homeassistant", "llm__GetDateTime", {}).kind,
+    "read",
+  );
+  assert.equal(
+    classifyExternalMcpTool("homeassistant", "todo__get_items", {}).kind,
+    "read",
+  );
+  assert.equal(
+    classifyExternalMcpTool("food-tracker", "cart_view", {}).kind,
+    "read",
+  );
+  assert.equal(
+    classifyExternalMcpTool("food-tracker", "compare_store_prices", {}).kind,
+    "read",
+  );
+  // Write tools remain fail-closed even with namespace or safe suffix word
+  assert.equal(
+    classifyExternalMcpTool("homeassistant", "script__mr_bob_clean_room", {}).kind,
+    "write",
+  );
+  assert.equal(
+    classifyExternalMcpTool("homeassistant", "intent__HassTurnOn", {}).kind,
+    "write",
+  );
+  assert.equal(
+    classifyExternalMcpTool("food-tracker", "cart_add", {}).kind,
+    "write",
+  );
+  assert.equal(
+    classifyExternalMcpTool("db", "create_view", {}).kind,
+    "write",
+  );
   const send = classifyExternalMcpTool("telegram-userbot", "send_message", {
     chat_id: "https://t.me/Alice",
     message: "hello",
