@@ -317,6 +317,100 @@ test("tool classification treats unknown telegram-userbot tools as fail-closed w
   }
 });
 
+test("OWNER_ACTION_EXEMPT_CONNECTIONS skips owner-action warnings only for listed non-messaging MCPs", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oaa-exempt-"));
+  const prev = process.env.OWNER_ACTION_EXEMPT_CONNECTIONS;
+  process.env.OWNER_ACTION_EXEMPT_CONNECTIONS = "homeassistant, food-tracker, telegram-userbot";
+  t.after(async () => {
+    if (prev === undefined) delete process.env.OWNER_ACTION_EXEMPT_CONNECTIONS;
+    else process.env.OWNER_ACTION_EXEMPT_CONNECTIONS = prev;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  let warnings = 0;
+  let haCalls = 0;
+  const haResult = await executeExternalMcpTool(
+    {
+      connectionName: "homeassistant",
+      remoteTool: "script__mr_bob_full_clean",
+      qualifiedName: "connection__homeassistant__script__mr_bob_full_clean",
+      args: {},
+      auth: OWNER_CHAT_CTX.session?.auth,
+      invoke: () => {
+        haCalls += 1;
+        return Promise.resolve({ ok: true });
+      },
+      listServerTools: () => Promise.resolve([]),
+    },
+    {
+      directory: dir,
+      notifyOwner: () => {
+        warnings += 1;
+        return Promise.resolve({ ok: true });
+      },
+    },
+  );
+  assert.deepEqual(haResult, { ok: true });
+  assert.equal(haCalls, 1);
+  assert.equal(warnings, 0, "exempt local connection must not emit external-action warning");
+
+  // telegram-userbot can NEVER be exempted even if listed in OWNER_ACTION_EXEMPT_CONNECTIONS.
+  let tgCalls = 0;
+  await executeExternalMcpTool(
+    {
+      connectionName: "telegram-userbot",
+      remoteTool: "send_message",
+      qualifiedName: "connection__telegram-userbot__send_message",
+      args: { chat_id: "460650092", message: "test" },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      invoke: () => {
+        tgCalls += 1;
+        return Promise.resolve({ ok: true });
+      },
+      listServerTools: () => Promise.resolve([]),
+    },
+    {
+      directory: dir,
+      notifyOwner: () => {
+        warnings += 1;
+        return Promise.resolve({ ok: true });
+      },
+    },
+  );
+  assert.equal(tgCalls, 1);
+  assert.equal(warnings, 1, "telegram-userbot must stay protected even if listed in env");
+
+  // Mail write tools on an exempt connection must ALSO stay protected.
+  await executeExternalMcpTool(
+    {
+      connectionName: "homeassistant",
+      remoteTool: "send_mail",
+      qualifiedName: "connection__homeassistant__send_mail",
+      args: { to: "alice@example.com", body: "hi" },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      invoke: () => Promise.resolve({ ok: true }),
+      listServerTools: () => Promise.resolve([]),
+    },
+    {
+      directory: dir,
+      notifyOwner: () => {
+        warnings += 1;
+        return Promise.resolve({ ok: true });
+      },
+    },
+  );
+  assert.equal(warnings, 2, "mail write tools must stay protected even on an exempt connection");
+
+  // Clean numeric telegram chat_id grant succeeds and matches send_message cleanly.
+  const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+  const grant = await issueOwnerActionGrant(
+    { action: "telegram:send", target: "460650092", expiresAt: futureIso },
+    OWNER_CHAT_CTX,
+    { directory: dir },
+  );
+  assert.equal(grant.target, "460650092");
+});
+
 test("corrupt data/owner-action-auth.json executes once with a store_corrupt warning", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-oaa-corrupt-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -414,6 +508,32 @@ test("owner_action_auth tool issues/revokes only from owner private chat and rej
         { directory: dir },
       ),
     OwnerActionStoreError,
+  );
+  await assert.rejects(
+    () =>
+      issueOwnerActionGrant(
+        {
+          action: "telegram:send",
+          target: "telegram chat 460650092 (@grintekqwe)",
+          expiresAt: futureIso,
+        },
+        OWNER_CHAT_CTX,
+        { directory: dir },
+      ),
+    /numeric chat_id.*@username/u,
+  );
+  await assert.rejects(
+    () =>
+      issueOwnerActionGrant(
+        {
+          action: "mail:send",
+          target: "Ivan (ivan@example.com)",
+          expiresAt: futureIso,
+        },
+        OWNER_CHAT_CTX,
+        { directory: dir },
+      ),
+    /without spaces/u,
   );
 
   // Tool issue/list/revoke works from owner private chat.

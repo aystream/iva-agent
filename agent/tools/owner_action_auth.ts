@@ -71,7 +71,9 @@ const inputSchema = z
       .min(1)
       .max(500)
       .optional()
-      .describe("issue: exact recipient or object"),
+      .describe(
+        "issue: exact recipient identifier — for telegram:* pass ONLY numeric chat_id (e.g. 460650092 or -1001234567890) or @username matching the tool call (no labels or spaces); for mail:* pass a single email or message/thread id",
+      ),
     expiresAt: z
       .string()
       .min(1)

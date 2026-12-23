@@ -1080,6 +1080,19 @@ export async function issueOwnerActionGrant(
       "target must be a concrete non-wildcard recipient or chat identifier",
     );
   }
+  if (
+    input.action.startsWith("telegram:") &&
+    !/^(?:-?\d+|@[a-z0-9_]{2,})$/u.test(target)
+  ) {
+    throw new OwnerActionStoreError(
+      "for telegram:* actions, target must be a single numeric chat_id (e.g. 460650092 or -1001234567890) or @username, not descriptive text",
+    );
+  }
+  if (input.action.startsWith("mail:") && /\s/u.test(target)) {
+    throw new OwnerActionStoreError(
+      "for mail:* actions, target must be a single email address or message/thread id without spaces",
+    );
+  }
   const id = `oa-${randomBytes(6).toString("hex")}`;
   const candidate = validGrant(
     {
@@ -2994,6 +3007,27 @@ async function executeAuthorizedExternalAction(
 }
 
 /**
+ * Локальные не-коммуникационные MCP-подключения (например, умный дом `homeassistant`,
+ * локальный трекер покупок `food-tracker`), перечисленные владельцем в
+ * `OWNER_ACTION_EXEMPT_CONNECTIONS`, не требуют внешнего адресата и не шлют
+ * предупреждения о «неизвестном получателе». `telegram-userbot` и почтовые тулы
+ * никогда не исключаются.
+ */
+export function isExemptOwnerActionConnection(
+  connectionName: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const conn = connectionName.trim().toLowerCase();
+  if (!conn || conn === "telegram-userbot") return false;
+  const raw = env.OWNER_ACTION_EXEMPT_CONNECTIONS;
+  if (typeof raw !== "string" || raw.trim() === "") return false;
+  for (const part of raw.split(",")) {
+    if (part.trim().toLowerCase() === conn) return true;
+  }
+  return false;
+}
+
+/**
  * Единая точка исполнения внешних MCP-инструментов (вызывается из ToolBroker.dispatchTool).
  * Read-only вызовы проходят без полномочий (чтение чужих сообщений помечает ход как содержащий
  * недоверенные данные); любые внешние записывающие вызовы проверяются непосредственно перед
@@ -3021,7 +3055,12 @@ export async function executeExternalMcpTool(
   }
 
   const conn = input.connectionName.trim().toLowerCase();
-  const stripBareContext = conn === "telegram-userbot" || Boolean(MAIL_WRITE_MAP[input.remoteTool.trim().toLowerCase()]);
+  const lowerRemote = input.remoteTool.trim().toLowerCase();
+  const isMailWrite = Boolean(MAIL_WRITE_MAP[lowerRemote]);
+  if (!isMailWrite && isExemptOwnerActionConnection(conn)) {
+    return input.invoke();
+  }
+  const stripBareContext = conn === "telegram-userbot" || isMailWrite;
   const { explicitKey, actionContext, forwardArgs } = splitActionMetaArgs(
     input.args,
     stripBareContext,
