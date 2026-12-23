@@ -1,3 +1,4 @@
+import { MAX_REPLY_REJECTIONS, REPLY_CHECK_LABEL, runReplyCheck } from "./turn-checks.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { jsonSchema, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
@@ -621,6 +622,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let finalText = "";
   let finishReason = "stop";
   let steps = 0;
+  let replyRejections = 0;
   let preStepCompactionFailed = false;
   const turnStartedAt = Date.now();
   let lastStepInputTokens = 0;
@@ -857,7 +859,16 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     const callMessages: ModelMessage[] =
       ephemeralParts.length === 0
         ? [...baseMessages]
-        : [...baseMessages, { role: "user", content: ephemeralParts.join("\n") }];
+        : [
+            ...baseMessages,
+            {
+              role: "user",
+              content: ephemeralParts.join("\n"),
+              // Служебная приписка шага: её нет в истории следующего шага, поэтому метка
+              // кэша Claude не должна стоять на ней (см. claudeStableQuery).
+              providerOptions: { iva: { ephemeral: true } },
+            },
+          ];
 
     let stepText = "";
     let stepFinishReason = "stop";
@@ -1049,6 +1060,28 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         usage: stepUsage,
       },
     });
+
+    // IVA-CHECKS-1218: owner reply check on the final text. A finding is an error for the
+    // model, not for the owner: the reply is not delivered, the error with its hint joins
+    // the conversation and the model rewrites the answer on the next step of this turn.
+    if (
+      stepText &&
+      stepFinishReason !== "tool-calls" &&
+      inputCalls.length === 0 &&
+      replyRejections < MAX_REPLY_REJECTIONS &&
+      stepIndex + 1 < hardSteps
+    ) {
+      const rejection = await runReplyCheck(stepText);
+      if (rejection !== null) {
+        replyRejections += 1;
+        console.warn(
+          `[iva-core] reply rejected by check (sessionId=${sessionId} turnId=${turnId} attempt=${replyRejections})`,
+        );
+        messages = [...messages, { role: "user", content: `[${REPLY_CHECK_LABEL}] ${rejection}` }];
+        onSaveState?.(messages);
+        continue;
+      }
+    }
 
     if (stepText) {
       finalText = stepText;

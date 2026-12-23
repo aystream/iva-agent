@@ -1,4 +1,4 @@
-import { restartFailure } from "../systemd-control.ts";
+import { restartHanded } from "../restart-handed.ts";
 // Экран «Богатые ответы» (/menu → 💬): тумблеры TELEGRAM_RICH_REPLIES и TELEGRAM_WIDGETS
 // (виджеты Bot API 10.4 в пузыре, agent/lib/telegram-widget.ts).
 // auto (дефолт) шлёт ответ с таблицей, чек-листом, свёрткой или формулой богатым сообщением
@@ -6,12 +6,7 @@ import { restartFailure } from "../systemd-control.ts";
 // (agent/lib/telegram-rich-replies.ts), поэтому новое значение ждёт перезапуска iva.service —
 // предлагаем его сразу, как на экране поиска.
 import { readEnvValues, upsertEnv } from "../env-file.ts";
-import {
-  button,
-  buttonRow,
-  escapeRichText,
-  menuBackLine,
-} from "../telegram-buttons.ts";
+import { button, buttonRow, menuBackLine } from "../telegram-buttons.ts";
 
 const SID = "rich";
 const PARENT = "gc";
@@ -99,8 +94,8 @@ export default {
         ? []
         : [
             ctx.tr(
-              `⚠️ .env holds ${VAR}=${escapeRichText(invalid)} — Iva won't start on that value. Pick one of the two below.`,
-              `⚠️ В .env стоит ${VAR}=${escapeRichText(invalid)} — с таким значением Ива не стартует. Выбери один из двух.`,
+              "Pick one of the two below: neither is chosen now.",
+              "Выбери один из двух вариантов ниже: сейчас не выбран ни один.",
             ),
           ]),
       buttonRow([
@@ -117,8 +112,8 @@ export default {
         ? []
         : [
             ctx.tr(
-              `⚠️ .env holds ${WIDGETS}=${escapeRichText(widgetsInvalid)} — Iva won't start on that value. Pick one of the two below.`,
-              `⚠️ В .env стоит ${WIDGETS}=${escapeRichText(widgetsInvalid)} — с таким значением Ива не стартует. Выбери один из двух.`,
+              "Pick one of the two below: neither is chosen now.",
+              "Выбери один из двух вариантов ниже: сейчас не выбран ни один.",
             ),
           ]),
       buttonRow([
@@ -160,14 +155,7 @@ export default {
                 "♻️ Restarting the agent — the new reply mode is live in ~30s.",
                 "♻️ Перезапускаю агента — новый режим ответов активен через ~30 сек.",
               )
-            : ctx.tr(
-                restartFailure(
-                  "⚠️ Couldn't restart (systemctl). Check the service on the server.",
-                ),
-                restartFailure(
-                  "⚠️ Не удалось перезапустить (systemctl). Проверь сервис на сервере.",
-                ),
-              ),
+            : restartHanded(ctx.tr, "menu: reply mode"),
         );
       }
       return ctx.flows.end(

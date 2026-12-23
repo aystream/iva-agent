@@ -395,6 +395,22 @@ function card(fx: Fixture, path: string, lines: string[]): string {
 }
 
 const read = (file: string) => readFileSync(file, "utf8");
+
+/**
+ * Что ночь отдала агенту (ADR-0040: сбой получает агент, а не владелец): причины строк
+ * пробуждения в data/agent-wakes/ по порядку появления.
+ */
+function wakeTexts(data: string): string[] {
+  const dir = join(data, "agent-wakes");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json") && name !== ".budget.json")
+    .sort()
+    .map(
+      (name) =>
+        (JSON.parse(read(join(dir, name))) as { reason: string }).reason,
+    );
+}
 const summary = (fx: Fixture, date = DATE) =>
   join(fx.vault, "summaries/daily", `${date}.md`);
 const logRows = (text: string) =>
@@ -2361,7 +2377,7 @@ void test("Report ночи по-английски при language=en", async (t
   );
 });
 
-void test("Report ночи с провалом: одна человеческая строка, служебного текста нет", async (t) => {
+void test("Report ночи с провалом: провала в Report нет, его получает агент (ADR-0040)", async (t) => {
   const fx = await fixture(t);
   day(fx, "## 10:00 [text]\nПервый день\n", "2026-09-25");
   day(fx, "## 10:00 [text]\nЗапустил проект Аврора\n");
@@ -2380,11 +2396,19 @@ void test("Report ночи с провалом: одна человеческа�
       "Ночью я разобрала 1 день памяти.",
       "Новых фактов для карточек не было.",
       "26 сентября: Запущен проект Аврора",
-      "Не всё получилось: 1 день не разобран, попробую следующей ночью.",
     ].join("\n"),
     result.stderr,
   );
-  assert.doesNotMatch(report, /ответ A|не по форме|\d{4}-\d{2}-\d{2}/u);
+  assert.doesNotMatch(
+    report,
+    /ответ A|не по форме|не разобран|\d{4}-\d{2}-\d{2}/u,
+  );
+  assert.ok(
+    wakeTexts(fx.data).some((reason) =>
+      /1 day\(s\) were not processed/u.test(reason),
+    ),
+    "the failed day goes to the agent",
+  );
 });
 
 void test("пустая ночь Report не шлёт", async (t) => {
@@ -2557,11 +2581,7 @@ globalThis.fetch = async (url, init) => {
     NODE_OPTIONS: `--import ${double}`,
   };
   const transcriptAlerts = () =>
-    existsSync(sent)
-      ? readFileSync(sent, "utf8")
-          .split("\n")
-          .filter((row) => /vault\/daily/u.test(row))
-      : [];
+    wakeTexts(fx.data).filter((row) => /vault\/daily/u.test(row));
   writeFileSync(join(fx.data, "settings.json"), '{"language":"en"}\n');
   const first = await night(fx, null, env);
   assert.equal(first.code, 0, first.stderr);
@@ -3982,7 +4002,7 @@ void test("self-heal: 800 KB Russian day resumes after ceiling with raises disab
   );
 });
 
-void test("self-heal: 800 KB Russian day finishes in one night and reports a persisted raise", async (t) => {
+void test("self-heal: 800 KB Russian day finishes in one night and hands the persisted raise to the agent", async (t) => {
   const fx = await fixture(t);
   reportsOn(fx, "ru");
   const { raw, answers } = russianLongDay();
@@ -3999,8 +4019,11 @@ void test("self-heal: 800 KB Russian day finishes in one night and reports a per
   assert.equal(settings.night.inputTokens, 600_000);
   assert.equal(settings.language, "ru");
   assert.equal(settings.memoryReports.enabled, true);
-  assert.match(reportOf(result.stderr) ?? "", /подняла до 600000/u);
-  assert.match(reportOf(result.stderr) ?? "", /свёрнуто дней 1, в очереди 0/u);
+  // Поднятый предел — служебная заметка агенту, Report говорит только итог (ADR-0040, W1900).
+  assert.doesNotMatch(reportOf(result.stderr) ?? "", /подняла до|предел/u);
+  const woken = wakeTexts(fx.data).join("\n");
+  assert.match(woken, /raised it to 600000/u);
+  assert.match(woken, /1 day\(s\) folded, 0 queued/u);
   for (let i = 0; i < answers.length; i++)
     assert.ok(read(summary(fx)).includes(`итог-${i + 1}`));
 });
@@ -4056,10 +4079,10 @@ void test("self-heal: hard ceiling sends one alert across repeated nights and a 
   });
   assert.equal(second.code, 1, second.stderr);
   assert.notEqual(read(cacheFile), cache);
-  const messages = read(sent)
-    .split("\n")
-    .filter((row) => row.includes("maxInputTokens"));
-  assert.equal(messages.length, 1, read(sent));
+  const messages = wakeTexts(fx.data).filter((row) =>
+    row.includes("maxInputTokens"),
+  );
+  assert.equal(messages.length, 1, wakeTexts(fx.data).join("\n"));
   assert.match(messages[0], /300000/u);
 });
 
@@ -4103,9 +4126,9 @@ void test("self-heal: reaching a raised hard ceiling alerts once when the next n
     NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(preload)}`,
   };
   const alerts = () =>
-    (existsSync(sent) ? read(sent).trim().split("\n") : [])
-      .map((row) => JSON.parse(row) as { text?: string })
-      .filter((row) => row.text?.includes("iva night set maxInputTokens"));
+    wakeTexts(fx.data)
+      .filter((text) => text.includes("iva night set maxInputTokens"))
+      .map((text) => ({ text }));
   const { raw, answers } = russianLongDay();
   day(fx, raw);
   const file = join(fx.data, "settings.json");
@@ -4129,8 +4152,8 @@ void test("self-heal: reaching a raised hard ceiling alerts once when the next n
   assert.equal(saved.night.inputTokens, 600_000);
   const k = fx.model.prompts.length;
   assert.equal(k, 6);
-  assert.equal(alerts().length, 1, read(sent));
-  assert.match(alerts()[0].text!, /поднимала пределы 1 раз/u);
+  assert.equal(alerts().length, 1, wakeTexts(fx.data).join("\n"));
+  assert.match(alerts()[0].text, /поднимала пределы 1 раз/u);
   // Сохранённый мягкий предел уже равен потолку: у нового процесса ноль поднятий.
   writeFileSync(file, JSON.stringify({ ...saved, language: "en" }));
   fx.model.replies = answers
@@ -4143,7 +4166,7 @@ void test("self-heal: reaching a raised hard ceiling alerts once when the next n
   assert.equal(second.code, 1, second.stderr);
   assert.equal(fx.model.prompts.length, k + 1);
   assert.doesNotMatch(second.stderr, /raised it to/u);
-  assert.equal(alerts().length, 1, read(sent));
+  assert.equal(alerts().length, 1, wakeTexts(fx.data).join("\n"));
 });
 
 void test("repair sweep: git timeout at a raised ceiling sends one alert across processes and languages", async (t) => {
@@ -4198,11 +4221,7 @@ globalThis.fetch = async (url, init) => {
     language: string;
   };
   assert.equal(saved.night.gitTimeoutMs, 24_000, first.stderr);
-  const messages = () =>
-    read(sent)
-      .trim()
-      .split("\n")
-      .map((row) => JSON.parse(row) as { text: string });
+  const messages = () => wakeTexts(fx.data).map((text) => ({ text }));
   const firstMessages = messages();
   writeFileSync(file, JSON.stringify({ ...saved, language: "en" }));
   const second = await night(fx, null, {

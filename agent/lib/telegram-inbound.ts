@@ -498,8 +498,8 @@ async function noAccessNote(
   const userId = message.from?.id;
   const note = allowlistEmpty
     ? tr(
-        "The bot isn't configured yet: the owner needs to add a Telegram ID to TELEGRAM_ALLOWED_USER_IDS.",
-        "Бот ещё не настроен: владельцу нужно добавить Telegram ID в TELEGRAM_ALLOWED_USER_IDS.",
+        "The bot isn't set up yet: the owner needs to add the Telegram ID to the allowed list in Iva's settings.",
+        "Бот ещё не настроен: владельцу нужно добавить Telegram ID в список разрешённых в настройках Ивы.",
       )
     : tr(
         `No access. Your Telegram ID: ${userId ?? "unknown"} — pass it to the owner so they can add you.`,
@@ -554,8 +554,8 @@ async function unreadableNote(
   try {
     await effects.sendMessage(
       tr(
-        `I can't read this message${fields}. Send it as text or a file.`,
-        `Не могу прочитать это сообщение${fields}. Пришли текстом или файлом.`,
+        `Please send this as text or a file: I don't read this kind of message${fields}.`,
+        `Пришли это, пожалуйста, текстом или файлом: такой вид сообщения${fields} я не читаю.`,
       ),
     );
   } catch (error) {
@@ -971,7 +971,7 @@ export async function runTelegramInbound(
   // 2. Любой присланный файл (фото/документ/голос/аудио/видео/кружок/анимация/стикер).
   // uploadPolicy "disabled" → message.attachments пуст; берём ВСЁ из raw сами.
   // Общий бюджет скачивания на весь апдейт/пачку держит все медиа внутри окна приёма
-  // моста (specs/TelegramMedia.tla) и отправляет не больше одного предупреждения владельцу.
+  // моста (specs/TelegramMedia.tla). Сбой и файл >20 МБ идут модели контекстом хода.
   const mediaBudget = createTelegramMediaBudget({
     turnKey: `tg:${message.chat.id}:${message.messageId}`,
   });
@@ -1000,7 +1000,9 @@ export async function runTelegramInbound(
       budget: mediaBudget,
       source: mediaForwardLabel(raw),
     });
-    if (result.kind !== "context") {
+    // Хода нет только у молчаливого стикера. Сбой обработки и файл >20 МБ — обычный
+    // ход: модель получает причину и подпись и сама отвечает человеку (ADR-0023, ADR-0035).
+    if (result.kind === "silent") {
       await effects.onAbandoned();
       return null;
     }

@@ -7,6 +7,11 @@
 //     (`iva plugin install-menu <name>`), без хода модели.
 import { existsSync } from "node:fs";
 import {
+  handScreenFailure,
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   readPluginConfigState,
   readPluginEnv,
   writePluginConfigValue,
@@ -304,10 +309,14 @@ async function renderPluginCard(
   }
 
   if (!report) {
+    // Плагин записан, а его файлов нет: вернуть их — дело Ивы (iva plugin sync), не владельца.
+    // Путь и команда — агенту, экран без текста сбоя (ADR-0040, W1897/W1900).
     lines.push(
-      T(
-        "Plugin folder is missing on disk. Run `iva plugin sync`.",
-        "Папки плагина нет на диске. Запусти `iva plugin sync`.",
+      handScreenFailure(
+        `menu: plugin ${name} files`,
+        `the plugin ${name} is installed, but its folder ${root} is gone; \`iva plugin sync\` puts it back`,
+        T,
+        { step: "reading the plugin folder for its card", dir: ctx.deps.dataDir },
       ),
     );
   } else if (mode === "no-processes" && hasTrustSurface(report)) {
@@ -358,15 +367,24 @@ async function renderPluginCard(
       ctx.deps.dataDir,
       options?.forceRefresh,
     );
-    if (status) {
+    if (status?.state === "error") {
+      // Сбой плагина — агенту, экран без текста сбоя (ADR-0040, W1897). Карточку открывают
+      // часто: одна строка пробуждения на ключ, пока агент её не получил, и не сверх бюджета.
+      lines.push(
+        handScreenFailure(
+          `menu: plugin ${name} status`,
+          [status.summary, status.detail, status.hint].filter(Boolean).join("\n"),
+          T,
+          { step: "reading the plugin status for its card", dir: ctx.deps.dataDir },
+        ),
+      );
+    } else if (status) {
       const icon =
         status.state === "ok"
           ? "✅"
           : status.state === "auth_required" || status.state === "missing"
             ? "⚠️"
-            : status.state === "error"
-              ? "❌"
-              : "ℹ️";
+            : "ℹ️";
       const block = [
         `${icon} ${escapeRichText(status.summary)}`,
         ...(status.detail ? [escapeRichText(status.detail)] : []),
@@ -458,12 +476,12 @@ async function renderMarketplace(
   ];
 
   if (catalog.length === 0) {
-    lines.push(
-      T(
-        "Couldn't load plugin lists right now. Check network or run `iva plugin list --available`.",
-        "Не удалось загрузить список плагинов. Проверь сеть или запусти `iva plugin list --available`.",
-      ),
+    wakeOnScreenFailure(
+      "menu: plugin marketplace",
+      "the marketplace plugin lists came back empty (network or `iva plugin list --available`)",
+      { dir: ctx.deps.dataDir },
     );
+    lines.push(screenHandedText(T));
   } else {
     const pages = Math.max(1, Math.ceil(catalog.length / MARKET_PER_PAGE));
     const cur = Math.min(Math.max(page, 0), pages - 1);
@@ -508,7 +526,7 @@ async function renderMarketplaceItem(
     return {
       text: [
         `# ${T("➕ Marketplace", "➕ Список плагинов")}`,
-        T("Entry not found — list refreshed.", "Запись не найдена."),
+        T("This list has changed — open it again.", "Список обновился — открой его заново."),
         button(T("‹ Back", "‹ Назад"), `iva_menu:${SID}:m:0`),
       ].join("\n\n"),
     };
@@ -589,8 +607,8 @@ async function applyFieldWrite(
   invalidateStatus(ctx.deps.dataDir, name);
   st.data.pluginConfigDirty = name;
   return T(
-    "Saved to config.json. Tap Restart Iva to apply.",
-    "Сохранено в config.json. Нажми «Перезапустить Иву» для применения.",
+    "Saved. Tap Restart Iva to apply.",
+    "Сохранено. Нажми «Перезапустить Иву» для применения.",
   );
 }
 
@@ -619,11 +637,15 @@ async function launchPluginCli(
   }
   const res = await launch(unitName, cliArgs);
   if (!res.ok) {
+    wakeOnScreenFailure(`menu: plugins ${cliArgs.slice(0, 2).join(" ")}`, res.error ?? "the command unit did not start", {
+      step: `iva ${cliArgs.join(" ")} (${unitName})`,
+      dir: ctx.deps.dataDir,
+    });
     await ctx.flows.screen(
       st,
       [
         `# ${T("🧩 Plugins", "🧩 Плагины")}`,
-        `❌ ${escapeRichText(res.error ?? "Failed to start command")}`,
+        screenHandedText(T),
         button(T("‹ Plugins", "‹ Плагины"), `iva_menu:${SID}:o`),
       ].join("\n\n"),
     );
@@ -816,8 +838,8 @@ export default {
           [
             `# 🗑 ${escapeRichText(name)}`,
             T(
-              `Remove plugin ${name}? Its data in data/plugin-data/${name} is kept.`,
-              `Удалить плагин ${name}? Его данные в data/plugin-data/${name} сохранятся.`,
+              `Remove plugin ${name}? Its data is kept.`,
+              `Удалить плагин ${name}? Его данные сохранятся.`,
             ),
             buttonRow([
               button(T("Yes, remove", "Да, удалить"), `iva_menu:${SID}:rm:yes`, "danger"),
@@ -1055,11 +1077,18 @@ export default {
         invalidateStatus(ctx.deps.dataDir, name);
         const output =
           res.stdout || res.stderr || (res.ok ? "OK" : `exit ${res.code ?? "?"}`);
+        if (!res.ok)
+          wakeOnScreenFailure(`menu: plugin ${name} action`, output.slice(-1500), {
+            step: `${action.command} ${(action.args ?? []).join(" ")}`,
+            dir: ctx.deps.dataDir,
+          });
         return ctx.flows.screen(
           st,
           [
             `# ${escapeRichText(localizeText(action.label, lang))}`,
-            `${res.ok ? "✅" : "❌"} ${escapeRichText(output.slice(0, 1200))}`,
+            res.ok
+              ? `✅ ${escapeRichText(output.slice(0, 1200))}`
+              : screenHandedText(T),
             button(T("‹ Back", "‹ Назад"), `iva_menu:${SID}:p:${name}`),
           ].join("\n\n"),
         );
@@ -1090,11 +1119,15 @@ export default {
         },
       });
       if ("error" in started) {
+        wakeOnScreenFailure(`menu: plugin ${name} sign-in`, started.error, {
+          step: `starting ${action.command}`,
+          dir: ctx.deps.dataDir,
+        });
         return ctx.flows.screen(
           st,
           [
             `# ${escapeRichText(localizeText(action.label, lang))}`,
-            `❌ ${escapeRichText(started.error)}`,
+            screenHandedText(T),
             button(T("‹ Back", "‹ Назад"), `iva_menu:${SID}:p:${name}`),
           ].join("\n\n"),
         );
@@ -1155,7 +1188,19 @@ export default {
           loaded.report,
         );
       } catch (error) {
-        notice = `❌ ${error instanceof Error ? error.message : String(error)}`;
+        // Значение в несколько строк — ввод владельца: просим ровно шаг. Иное — агенту (W1900).
+        if (error instanceof Error && /single-line/u.test(error.message))
+          notice = ctx.tr(
+            "Send the value as one line.",
+            "Пришли значение одной строкой.",
+          );
+        else {
+          wakeOnScreenFailure(`menu: plugin ${name} settings`, error, {
+            step: `writing the field ${loaded.field.id}`,
+            dir: ctx.deps.dataDir,
+          });
+          notice = screenHandedText(ctx.tr);
+        }
       }
       const view = await renderPluginCard(st, ctx, name, {
         forceRefresh: true,
@@ -1193,7 +1238,16 @@ export default {
       if (name) invalidateStatus(ctx.deps.dataDir, name);
       const notice = res.ok
         ? T("✅ Signed in successfully.", "✅ Вход выполнен.")
-        : `❌ ${res.output || T("Sign-in failed.", "Вход не удался.")}`;
+        : (() => {
+            wakeOnScreenFailure(`menu: plugin ${name} sign-in`, res.output, {
+              step: "submitting the sign-in code",
+              dir: ctx.deps.dataDir,
+            });
+            return T(
+              "Sign-in is not finished. Tap «Sign in» and send the code again.",
+              "Вход не завершён. Нажми «Войти» и пришли код ещё раз.",
+            );
+          })();
       const view = name
         ? await renderPluginCard(st, ctx, name, { forceRefresh: true, notice })
         : await renderPluginList(st, ctx);

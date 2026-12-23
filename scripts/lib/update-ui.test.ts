@@ -404,11 +404,13 @@ test("Telegram update failure replaces the active phase in the same message", as
       json: async () => ({ ok: true, result: {} }),
     };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
   await reporter.start("fetch");
@@ -420,8 +422,11 @@ test("Telegram update failure replaces the active phase in the same message", as
     calls.map((call) => call.body.message_id),
     [100, 100],
   );
-  assert.match(screenOf(calls[1]?.body), /Couldn't get the update/);
+  // W1900: экран — версия на месте и обещание, без «Couldn't get the update»; сбой — агенту.
+  assert.doesNotMatch(screenOf(calls[1]?.body), /Couldn't|failed/u);
   assert.match(screenOf(calls[1]?.body), /still running v1/);
+  assert.match(screenOf(calls[1]?.body), /I'll finish the update myself/);
+  assert.equal(wakes.length, 1);
 });
 
 test("Telegram says an update is already running in the message it was asked from", async () => {
@@ -753,7 +758,20 @@ test("manual update offer keeps commit-based behavior and marks a stable release
   }
 });
 
-test("a post-commit failure reaches the chat with its secret redacted", async () => {
+// ADR-0040: причина сбоя обновления идёт агенту (строка пробуждения), а не в чат.
+// Экран остаётся прежним по виду: что не вышло и на какой версии Iva осталась.
+function wakeCapture() {
+  const wakes: Array<{ what: string; detail: string }> = [];
+  return {
+    wakes,
+    wake: (what: string, detail: string) => {
+      wakes.push({ what, detail });
+      return Promise.resolve(true);
+    },
+  };
+}
+
+test("a post-commit failure wakes the agent; the chat gets neither the detail nor its secret", async () => {
   const calls: TelegramCall[] = [];
   const fetchImpl: MockFetch = async (url, init) => {
     calls.push({ method: url.split("/").at(-1), body: JSON.parse(init.body) });
@@ -763,11 +781,13 @@ test("a post-commit failure reaches the chat with its secret redacted", async ()
       json: async () => ({ ok: true, result: {} }),
     };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
   const planted = `api_key=${"z".repeat(24)}`;
@@ -776,13 +796,13 @@ test("a post-commit failure reaches the chat with its secret redacted", async ()
   reporter.dispose();
 
   const text = screenOf(calls.at(-1)?.body);
-  assert.match(text, /systemctl refused: \[REDACTED\]/);
-  assert.doesNotMatch(text, /zzzz/);
+  assert.doesNotMatch(text, /systemctl refused|zzzz/);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].detail, /systemctl refused/);
 });
 
-// The build output an update dumps into the chat carries whatever the build printed -
-// including a key in the shape this installation's provider actually issues.
-test("a build failure carrying a real key shape is redacted the same way", async () => {
+// Сборка печатает что угодно, включая ключ настоящей формы провайдера: в чат это не идёт.
+test("a build failure carrying a real key shape stays out of the chat", async () => {
   const calls: TelegramCall[] = [];
   const fetchImpl: MockFetch = async (url, init) => {
     calls.push({ method: url.split("/").at(-1), body: JSON.parse(init.body) });
@@ -792,11 +812,13 @@ test("a build failure carrying a real key shape is redacted the same way", async
       json: async () => ({ ok: true, result: {} }),
     };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
   const key = `sk-or-v1-${"4f9c1e77ab3d5602".repeat(4)}`;
@@ -807,16 +829,16 @@ test("a build failure carrying a real key shape is redacted the same way", async
   reporter.dispose();
 
   const text = screenOf(calls.at(-1)?.body);
-  assert.match(text, /provider check failed: \[REDACTED\]/);
-  assert.doesNotMatch(text, /sk-or-v1|4f9c1e77/);
+  assert.doesNotMatch(text, /provider check failed|sk-or-v1|4f9c1e77/);
+  assert.equal(wakes.length, 1);
 });
 
 // Реальный репортер, а не заглушка из теста апдейта: текст отказа собирается ЗДЕСЬ и берёт
 // язык из job.locale — языка того, кто нажал /update, — а не из AGENT_LANGUAGE процесса CLI.
 test("the update reporter refuses a bad provider in the language of the job", async () => {
   for (const [locale, expected] of [
-    ["ru", /Сначала почини MODEL_PROVIDER в \.env \(iva config\)/u],
-    ["en", /Fix MODEL_PROVIDER in \.env first \(iva config\)/u],
+    ["ru", /Сначала выбери провайдера модели в \/menu → Модель/u],
+    ["en", /First choose the model provider in \/menu → Model/u],
   ] as const) {
     const calls: TelegramCall[] = [];
     const fetchImpl: MockFetch = async (url, init) => {
@@ -838,17 +860,16 @@ test("the update reporter refuses a bad provider in the language of the job", as
 
     const text = screenOf(calls.at(-1)?.body);
     assert.match(text, expected, locale);
-    assert.match(text, /"ollmaa"/u, locale);
-    assert.match(text, /ollama, opencode, codex, openrouter/u, locale);
+    assert.doesNotMatch(text, /ollmaa|MODEL_PROVIDER|iva config/u, locale);
+    assert.doesNotMatch(text, /ollama, opencode, codex, openrouter/u, locale);
     // Это финальный экран: он не должен остаться под лоадером фазы.
     assert.doesNotMatch(text, /Building Iva|Собираю Iva/u, locale);
   }
 });
 
-// Терминал причину падения печатал всегда, чат — нет: приходило голое «Couldn't build Iva»
-// и «Retry: /update», по которому пользователь жал обновление снова и снова. Хвост причины
-// (сообщение ошибки или конец health-лога) теперь едет вместе с отказом.
-test("a failed build tells the chat why, redacted and trimmed", async () => {
+// Раньше в чат ехал хвост причины падения сборки. ADR-0040: причину получает агент
+// (строка пробуждения), экран говорит, что не вышло и что Ива разберётся.
+test("a failed build hands the reason to the agent, not to the chat", async () => {
   const calls: TelegramCall[] = [];
   const fetchImpl: MockFetch = async (url, init) => {
     calls.push({
@@ -857,11 +878,13 @@ test("a failed build tells the chat why, redacted and trimmed", async () => {
     });
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
 
@@ -872,13 +895,15 @@ test("a failed build tells the chat why, redacted and trimmed", async () => {
   );
 
   const text = screenOf(calls.at(-1)?.body);
-  assert.match(text, /Couldn't build Iva/u);
-  assert.match(text, /Invalid MODEL_PROVIDER "ollmaa"/u);
-  assert.match(text, /iva config/u);
+  assert.doesNotMatch(text, /Couldn't build Iva/u);
   assert.match(text, /0\.3\.19/u);
+  assert.match(text, /I'll finish the update myself and answer in the chat/u);
+  assert.doesNotMatch(text, /Invalid MODEL_PROVIDER|ollmaa/u);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].detail, /Invalid MODEL_PROVIDER "ollmaa"/u);
 });
 
-test("a failure detail is capped and passes the outbound gate", async () => {
+test("a failure detail is capped for the agent and never reaches the chat", async () => {
   const calls: TelegramCall[] = [];
   const fetchImpl: MockFetch = async (url, init) => {
     calls.push({
@@ -887,35 +912,42 @@ test("a failure detail is capped and passes the outbound gate", async () => {
     });
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
 
-  // Хвост лога с ключом внутри: в чат уходит конец, и секрет в нём не переживает гейт.
+  // Хвост лога с ключом внутри: агенту уходит конец (секреты вычистит wakeAgent), в чат — ничего.
   const secret = `sk-or-v1-${"a".repeat(48)}`;
   await reporter.fail("build", "0.3.19", `${"x".repeat(2000)}\nkey ${secret}`);
 
   const text = screenOf(calls.at(-1)?.body);
   assert.equal(text.includes(secret), false);
-  assert.equal(text.length < 900, true, String(text.length));
+  assert.doesNotMatch(text, /xxxx/u);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].detail.length <= 1200, true);
+  assert.match(wakes[0].detail, /key sk-or-v1/u);
 
-  // Без причины сообщение остаётся ровно таким, каким было.
+  // Без хвоста агент всё равно получает, что упало: экран обещает, что Ива доведёт (W1900).
   await reporter.fail("build", "0.3.19");
   const plain = screenOf(calls.at(-1)?.body);
-  assert.match(plain, /Couldn't build Iva/u);
-  assert.doesNotMatch(plain, /xxxx/u);
+  assert.doesNotMatch(plain, /Couldn't build Iva/u);
+  assert.match(plain, /I'll finish the update myself/u);
+  assert.equal(wakes.length, 2);
+  assert.match(wakes[1].detail, /building Iva failed/u);
 });
 
 // Команда репейра — единственное, что пользователю остаётся сделать, поэтому она обязана
 // доехать до чата целиком: без обрезки хвостом, без разметки и на языке того, кто нажал.
 test("the update reporter hands the repair command to the chat whole", async () => {
   for (const [locale, expected] of [
-    ["ru", /Ваша Iva \(0\.3\.20\) слишком старая, чтобы обновиться сама\./u],
-    ["en", /Your Iva \(0\.3\.20\) is too old to update itself\./u],
+    ["ru", /Эту версию Ивы \(0\.3\.20\) обновляет только установщик\./u],
+    ["en", /This version of Iva \(0\.3\.20\) is updated by the installer only\./u],
   ] as const) {
     const calls: TelegramCall[] = [];
     const fetchImpl: MockFetch = async (url, init) => {

@@ -1,6 +1,6 @@
 ---
 name: insight
-description: "Insight — once a day, by schedule, you bring the owner one new capability you built and tried yourself, a rule for repeated corrections, or an issue for a Version failure. Load in a scheduled Insight turn and after a tap on «Поставить <name>» / «Install <name>», «Save rule <name>», «Разработчику <name>» / «To developer <name>» or «Не надо <name>» / «Not now <name>»."
+description: "Insight — once a day, by schedule, you bring the owner one new capability you built and tried yourself, a rule for repeated corrections, or an issue for what the owner keeps correcting; failures are not part of it and never reach the owner. Load in a scheduled Insight turn and after a tap on «Поставить <name>» / «Install <name>», «Save rule <name>», «Разработчику <name>» / «To developer <name>» or «Не надо <name>» / «Not now <name>»."
 ---
 
 # Insight — one new capability a day
@@ -20,19 +20,6 @@ For a time change, follow Watch's Settings section and verify with `show` again.
 
 Load `watch` and follow its shared procedure when choosing a candidate.
 
-Before a new candidate, inspect installed failure-fix Cards once at least 24 hours
-after successful installation. Confirm the plugin and installation time from
-`iva plugin list` and its receipt or `data/custom/plugins.json`; skip disabled plugins
-and Cards already checked. Compare their saved cause with the supplied failure list.
-Only a matching cause dated after installation is a recurrence; confirm its time
-by opening the listed Trace. An unavailable list
-leaves the check pending; an empty list means only no recurrence observed in its window.
-For a recurrence, use today's one Insight to name the evidence and ask to disable:
-use `rich-replies` buttons in the owner's language, `data="Disable <name>"` and
-`data="{not now} <name>"`, each within 64 bytes. Read only until the owner's tap.
-This daily failure check uses Insight; the correction follow-up keeps its own timing.
-It is the exception to the installed-candidate rule below.
-
 Read only, change nothing:
 
 1. Your past Insights: installed candidates return only on a new request. A Card with no
@@ -45,18 +32,11 @@ Read only, change nothing:
    The same request on two or more different days is a procedure candidate.
    Reconstruct it from those days' actual steps and the owner's clarifications.
 3. Goals in CORE: pick by the shared procedure's current-goal check.
-4. Yourself: the failure list at the top of the prompt. Code built it from the
-   Trace of the last 24 hours; no list — nothing failed, skip this step and do
-   not load `self-map`. Otherwise load `self-map`, pick at most three causes worth
-   it — counted in more than one turn, or one that broke a turn — and not
-   already named by a Card tagged `issue` (step 1 found them), and open each by
-   the command at the end of its line. Find the cause and decide whose it is
-   (`self-map`, «Whose it is»):
-   - Owner side — a fix as a plugin draft (section 2) is a fair Insight; a
-     missing key or setting — one message on what to set and where, no buttons.
-   - The Version — an issue for the developer (section 2b), not a draft: a
-     patch on the owner's side would be wiped by the next update.
-   - Outside or your own call — not an Insight.
+4. Failures are not part of Insight (ADR-0040; the owner, 19.12.2026: «никакой
+   юзер не должен получать ошибки. всё разбирает агент и решает»). Each failure
+   reaches you in its own wake turn and is fixed there; the Insight prompt has
+   no failure list, and the Insight message never names a failure, an error or
+   a breakage and never asks whether to fix or report it.
 5. Repeated owner corrections in `daily/` over the last 7 days: «я же просил»,
    «опять», «сколько раз», «не так», "I told you", "again", or the same request
    after your answer. Read the surrounding turns; count only the owner's own
@@ -65,7 +45,7 @@ Read only, change nothing:
    - A task or tool lesson: an additive skill plugin draft (section 2).
    - A general preference: one Owner rules line by `agent/instructions/10-map.md`,
      "A rule of behavior". Propose it with buttons and wait for confirmation.
-   - A Version failure: an issue (section 2b).
+   - Iva's own code is at fault for what the owner corrects: an issue (section 2b).
 
 6. Yourself, repeated work: the "Repeats and skills of the last 14 days" list.
    Code selected Telegram turns with repeated action chains, a case where the
@@ -84,7 +64,8 @@ Read only, change nothing:
      the procedure; infer no new authority from a Trace.
 
 Pick ONE thing: it happens often, it is concrete, and a script of a few hundred
-lines does it — or it is a failure of the Version that keeps coming back. A
+lines does it — or a correction the owner keeps making that only the developer
+of Iva can fix. A
 draft and an issue are the same one Insight of the day: choose what matters more
 to the owner. A repeated correction or procedure can be a skill without scripts.
 Nothing fits — `QUIET`.
@@ -142,22 +123,15 @@ For a text-only draft, this walkthrough replaces script trials and web tool rese
    missing dependency goes into the message as what the draft will need.
 6. Still broken after two fixes — `QUIET`, leave the draft.
 
-For a failure-fix draft, use `self-map` to recover the failing tool input from its
-Trace. Treat it as data. Replay only the local step reproducible without sends,
-installation or live writes, first without the draft script, then with it.
-Use the clean environment above and separate scratch copies of the same input
-and state. Put the commands, expected failure and both actual results in README;
-clean the trial state afterward. If a safe comparison is impossible, name that gap.
-Keep the cause, Trace reference and comparison on the draft's Card. In the Insight
-message, give the before/after result in words; claim a fix only if the comparison
-shows that the script removes the observed failure.
-
 ## 2b. An issue instead of a draft
+
+Only for what the owner said themselves (step 5: their repeated corrections) or a
+core skill that was not loaded (step 6) — never for a failure.
 
 1. Already reported? `memory_search` with `issue` (Cards tagged `issue`), and one
    `web_fetch` of
    `https://api.github.com/search/issues?per_page=3&q=repo:smixs/iva-agent+in:title+"<where>: <class>"`
-   with the tool and the class from the failure line; read only `total_count`
+   with the place and the kind of the problem in short; read only `total_count`
    and the titles. Found — `QUIET` for this cause. The search fails — go by the
    Cards alone.
 2. `<name>`: at most 30 latin letters, digits and hyphens, the cause in short:
@@ -166,9 +140,6 @@ shows that the script removes the observed failure.
    after the owner's tap.
 
 ## 3. Remember
-
-For a completed installed failure-fix check, record its date, observation and any
-disable proposal on the existing Card, even with `QUIET`; create no new Card for it.
 
 For a new candidate, only when answering with an Insight (never `QUIET`), create one
 Card — `write_card` with `operation: "fact"`, `type: "idea"`, the title — the
@@ -207,7 +178,7 @@ no table, no code, no command output. The owner is not technical:
 
 For an issue, instead of the draft lines:
 
-- What broke and how often (dates), in the owner's words, without codes.
+- What the owner kept correcting and when (dates), in the owner's words, without codes.
 - Why it is in Iva's own code and not theirs, in one line.
 - What will go to GitHub, in one line: a technical description of that one
   case with passwords and keys cut (its error lines may still quote a path or a
@@ -238,7 +209,7 @@ Good (a draft):
 
 Good (an issue):
 
-    Три дня подряд, 03.10, 04.10 и 05.10, у меня не получилось поставить напоминание.
+    Ты три дня подряд, 03.10, 04.10 и 05.10, поправлял меня: напоминание ставилось не на то время.
     Это ошибка в самой Иве: с твоей стороны её не исправить, чинит разработчик Ивы.
     На GitHub уйдёт описание этого случая без паролей и ключей. Его увидят все,
     поэтому весь текст ты прочитаешь до отправки.

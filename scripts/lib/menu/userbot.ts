@@ -13,6 +13,11 @@ import { runLaunchd } from "../launchd.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { readEnvValues, upsertEnv } from "../env-file.ts";
+import {
+  handScreenFailure,
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { resolveDataDir } from "../../../packages/data-dir/index.ts";
 import {
   probeUserbotHealth,
@@ -62,8 +67,6 @@ type Exec = (
   callback: (error: ErrorLike | null, stdout?: string) => void,
 ) => unknown;
 
-const errorMessage = (error: unknown) => (error as ErrorLike).message;
-
 const SID = "ub";
 const PARENT = "gcon";
 const SVC = "iva-telegram-userbot.service";
@@ -93,13 +96,13 @@ function loginHint(T: Tr, login: UserbotLoginPhase | undefined) {
       );
     case "expired":
       return T(
-        "The QR expired before it was scanned. Message the bot: «connect my telegram» to get a new one.",
-        "QR истёк раньше, чем его отсканировали. Напиши боту: «подключи мой телеграм», чтобы получить новый.",
+        "The QR is no longer valid. Message the bot: «connect my telegram» to get a new one.",
+        "QR больше не действует. Напиши боту: «подключи мой телеграм», чтобы получить новый.",
       );
     case "error":
       return T(
-        "The login failed. Message the bot: «connect my telegram» to start again.",
-        "Вход не удался. Напиши боту: «подключи мой телеграм», чтобы начать заново.",
+        "The login is not finished. Message the bot: «connect my telegram» to start again.",
+        "Вход не завершён. Напиши боту: «подключи мой телеграм», чтобы начать заново.",
       );
     case "interrupted":
       return T(
@@ -243,9 +246,13 @@ async function buildScreen(st: MenuState, ctx: MenuContext): Promise<View> {
     const text = [
       `# ${head}`,
       statusLine,
-      T(
-        "The service is active, but its health endpoint did not answer. Run `iva userbot diagnose --json` for the fixed diagnostic.",
-        "Сервис активен, но health endpoint не ответил. Запусти `iva userbot diagnose --json` для точной диагностики.",
+      // Служба запущена, а прокси не отвечает на проверку здоровья: это разбирает агент
+      // (`iva userbot diagnose --json`), экран без текста сбоя и команды (W1897/W1900).
+      handScreenFailure(
+        "menu: Telegram userbot health",
+        `the userbot service is active, but its /healthz did not answer (${status.reason}); \`iva userbot diagnose --json\` gives the fixed diagnostic`,
+        T,
+        { step: "probing the userbot health for its screen" },
       ),
       turnOffLine(ctx),
       refreshLine(ctx),
@@ -327,21 +334,17 @@ export default {
             await ctx.flows.screen(st, v.text);
           }
         })
-        .catch(async () => {
+        .catch(async (error: unknown) => {
           ctx.deps.log?.("userbot setup failed");
+          wakeOnScreenFailure("menu: Telegram userbot", error, {
+            step: "setting up the userbot service",
+          });
           if (ctx.flows.get(st.chatId, st.userId) === st && st.screen === SID) {
             await ctx.flows.screen(
               st,
               [
                 `# ${ctx.tr("📡 Telegram userbot", "📡 Telegram-userbot")}`,
-                ctx.tr(
-                  "Setup failed. Check the service logs, then try again.",
-                  "Настройка завершилась с ошибкой. Проверь логи сервиса и повтори.",
-                ),
-                button(
-                  ctx.tr("Try again", "Повторить"),
-                  `iva_menu:${SID}:do:setup`,
-                ),
+                screenHandedText(ctx.tr),
                 menuBackLine(ctx, PARENT),
               ].join("\n\n"),
             );
@@ -409,12 +412,12 @@ export default {
           TELEGRAM_API_HASH: value,
         });
       } catch (error) {
+        wakeOnScreenFailure("menu: Telegram userbot", error, {
+          step: "writing TELEGRAM_API_ID and TELEGRAM_API_HASH to .env",
+        });
         return ctx.flows.screen(
           st,
-          `${ctx.tr(
-            `Couldn't write .env: ${String(errorMessage(error))}`,
-            `Не удалось записать .env: ${String(errorMessage(error))}`,
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
+          `${screenHandedText(ctx.tr)}\n\n${menuBackLine(ctx, PARENT)}`,
         );
       }
       // Ключи есть — экран покажет [Включить].

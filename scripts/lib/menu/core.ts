@@ -20,6 +20,10 @@ import {
 } from "../core-interview.ts";
 import { isRunning, chatKeyOf } from "#lib/run-status.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   VaultDirError,
   resolveVaultDir,
 } from "../../../packages/vault-dir/index.ts";
@@ -326,13 +330,12 @@ async function finish(
   try {
     await saveInterview(resolveVaultDir(process.cwd()), qa, record);
   } catch (error) {
-    const message = errorMessage(error);
+    wakeOnScreenFailure("menu: memory core interview", error, {
+      step: "saving vault/core-interview.md",
+    });
     return ctx.flows.screen(
       st,
-      `${ctx.tr(
-        `Couldn't save the interview: ${message}`,
-        `Не удалось сохранить интервью: ${message}`,
-      )}\n\n${menuBackLine(ctx, PARENT)}`,
+      `${screenHandedText(ctx.tr)}\n\n${menuBackLine(ctx, PARENT)}`,
     );
   }
 
@@ -343,8 +346,8 @@ async function finish(
     return ctx.flows.screen(
       st,
       `${ctx.tr(
-        "Answers saved to vault/core-interview.md. Iva is busy right now — send her «update your memory core» once she's free.",
-        "Ответы сохранены в vault/core-interview.md. Ива сейчас занята — напиши ей «обнови ядро памяти», когда освободится.",
+        "Answers saved to your memory. Iva is busy right now — send her «update your memory core» once she's free.",
+        "Ответы сохранены в памяти. Ива сейчас занята — напиши ей «обнови ядро памяти», когда освободится.",
       )}\n\n${menuBackLine(ctx, PARENT)}`,
     );
   }
@@ -378,10 +381,18 @@ export default {
   async render(st: MenuState, ctx: MenuContext) {
     const excerpt = await coreExcerpt();
     const T = ctx.tr;
-    // Тексты ошибок — не данные пользователя: их не экранируем (обратный слэш в имени
-    // переменной сломал бы и сырой текст, и outbound-гейт, который читает ту же строку).
+    // Хранилище настроено неверно: причина — агенту, экран без текста сбоя (ADR-0040, W1900).
+    if (excerpt.error)
+      wakeOnScreenFailure("menu: memory core", excerpt.error, {
+        step: "reading vault/CORE.md for the screen",
+      });
+    // Неверная папка хранилища — шаг владельца, а не сбой: экран просит его словами, без
+    // имени переменной (W1900); причина и имя переменной уходят агенту.
     const body = excerpt.error
-      ? `${T("Vault is misconfigured:", "Хранилище не настроено:")} ${excerpt.error}`
+      ? T(
+          "To open the memory core, set the right memory folder in Iva's settings or remove that setting — Iva then uses her default memory.",
+          "Чтобы открыть ядро памяти, укажи в настройках Ивы верную папку хранилища памяти или убери эту настройку — тогда Ива возьмёт хранилище по умолчанию.",
+        )
       : excerpt.text
         ? `${T("Current core:", "Текущее ядро:")}\n\n${escapeRichText(excerpt.text)}`
         : T("The memory core is empty.", "Ядро памяти пусто.");

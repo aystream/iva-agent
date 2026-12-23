@@ -198,7 +198,54 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.18 · 16.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.27 · 22.12.2026 — expand the latest releases</b></summary>
+
+### 22.12.2026
+
+#### v0.5.27
+
+- 🧠 **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
+
+For 5.6 you need Claude Code 2.1.354 or newer; update it on Iva's server as her service user: `claude update`.
+
+### 19.12.2026
+
+#### v0.5.26
+
+- 🧯 **Menu screens no longer show terminal commands, paths or failure texts**. When a plugin has lost its files, the userbot does not answer, Google cannot connect because of a program on the server, or the nightly memory care runs longer than usual, the screen says «I'm on it — I'll answer in the chat» or «I'll send the outcome to the chat», and Iva herself gets the cause and the command she needs and fixes it. Instead of «Saved to config.json» — «Saved», instead of «Send client_secret.json» — «Send the Google client file you downloaded in Google Cloud». A terminal command is left in one place only: an installation too old to update itself — a step Iva cannot take.
+
+#### v0.5.25
+
+- 🧯 **Requests for action no longer carry terminal commands: only words and the path through menu buttons**. When the model sign-in has to be renewed, Iva says «I need you to sign in to Claude again on the machine running Iva…», and for Antigravity and OpenAI she names the buttons in /menu → Model. Instead of «run iva doctor» — «open /menu → System → Maintenance → Doctor». The /model screen no longer shows the raw check text (paths, install commands, «not found»): it tells the outcome with a «Check again» button, and Iva herself gets the cause. The «I'll be back when the model limit resets» promise is not repeated after Iva restarts, and a plugin card in error no longer wakes Iva every time it is opened.
+
+#### v0.5.24
+
+- 🧯 **Only Iva herself deals with failures: chat answers, the Brief, Watch and Insight no longer see them, and one failure no longer wakes Iva twice**. Iva sees the list of open failures only in her own turn for sorting out an error, not in every answer to you, so an ordinary chat answer, the Brief, Watch, Insight or a reminder cannot name a breakage by accident. If Iva already got a failure when it happened, the morning Brief does not wake her for it again; an unfixed failure comes back to her no sooner than a day later. Developer checks (`npm test`) no longer leave service rows in the Iva folder.
+
+#### v0.5.23
+
+- 🧯 **When Iva cannot work by herself you get only a request for one step, without the error text; Iva sorts out failed menus and commands herself**. An expired model login now says «I need you to sign in to Claude again: run `claude auth login`…»; a spent model limit says «I'll be back when the model limit resets», and Iva answers herself after the reset. The Bridge, the schedule watchdog, the nightly memory report and the screens of the menu, `/model`, `/update`, `/new`, `/stop` and `/compact` no longer show «Couldn't…», codes or log lines: Iva gets the cause and the screen tells the outcome («I'm on it — I'll answer in the chat»). No more «Retry» buttons.
+
+#### v0.5.22
+
+- 🧯 **The Brief and Watch no longer show failures or ask «Fix?» — Iva fixes them herself**. The morning and afternoon Brief, Watch over chats and mail, and the daily Insight no longer tell you about failed reminders, jobs or timers and no longer show a «Починить» (Fix) button. Iva gets the failure: she retries the reminder, reruns or fixes the job herself, and sends you only the useful result — for example the poster itself after the retry. If she cannot do without you (a login, a payment, a decision), she asks for exactly that step.
+
+#### v0.5.21
+
+- 🧯 **Errors no longer reach you — Iva gets them and sorts them out herself**. When a reminder or review turn, a chat turn, the nightly memory, the backup, a scheduled command or an update breaks, the system no longer sends you an error line: Iva gets the cause, retries, works around or fixes it, and tells you her own outcome in plain words. A reminder turn no longer breaks off on a long script. The one exception stays: when the model login has expired, the request to log in again comes as before.
+- 🗣️ **Iva herself answers about file and command errors**. When a voice note, photo or file cannot be downloaded, a file is over 20 MB, or a command Iva started after replying fails, Iva now gets the reason and explains it to you herself instead of a canned bot message.
+
+### 18.12.2026
+
+#### v0.5.20
+
+- 🛡️ **False authority warnings no longer reach the owner**. Warnings like “Iva sent an external action… without confirmed authority” now go to Iva herself in the tool result so she can correct course. Read-only tools of third-party services (MCP) respect `readOnlyHint` and are not treated as sends.
+- 🧩 **Plugin turn checks**. Plugins can check Iva's reply before it is sent and have it rewritten in the same turn, or refuse a tool call with a hint.
+
+#### v0.5.19
+
+- 🧮 **Claude caching works again on long turns**. The per-step note no longer breaks the Claude cache, which fixes the faster limit usage after 0.5.18.
+- 🌐 **Links and time zone**. `web_fetch` follows same-site redirects, and a time zone set only through `TZ` is honoured.
 
 ### 16.12.2026
 
@@ -291,6 +338,8 @@ Full history — [CHANGELOG.md](CHANGELOG.md).
 [eve](https://eve.dev/docs/introduction) 0.51.1-iva.7, Vercel's agent framework, runs the agent; Node 24's built-in SQLite runs the search index — no separate database. Iva grew out of [agent-second-brain](https://github.com/smixs/agent-second-brain) and [autograph](https://github.com/smixs/autograph) — that story is in [docs/memory.md](docs/memory.md).
 
 ## Thanks
+
+Iva is an open-source project by [Majento](https://majento.ai/), a studio that builds custom software and AI integrations for business.
 
 Iva gets better because people run it for real — contributors are welcome. [Open an issue](https://github.com/smixs/iva-agent/issues) with what breaks, or send a PR. Everyone who already helped: [docs/thanks.md](docs/thanks.md).
 

@@ -5,8 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
+  failureEvidence,
   humanizeProviderError,
   isBreakNotice,
+  modelLimitWaitMs,
   isRetryTap,
   isInterruptedTap,
 } from "./error-humanizer.ts";
@@ -133,15 +135,13 @@ test("refused credentials say who refused and where to fix it, without repeats",
     },
   ]) {
     assert.deepEqual(humanizeProviderError({ ...input, provider: "claude" }), {
-      en: modelAuthText("claude", "en", { answers: true }),
-      ru: modelAuthText("claude", "ru", { answers: true }),
+      en: modelAuthText("claude", "en"),
+      ru: modelAuthText("claude", "ru"),
     });
   }
   assert.equal(
     humanizeProviderError({ message: "Unauthorized" }).ru,
-    modelAuthText(modelAuthProvider(), "ru", {
-      answers: true,
-    }),
+    modelAuthText(modelAuthProvider(), "ru"),
   );
 });
 
@@ -552,8 +552,8 @@ test("a provider named like an Object method is told as «провайдер», 
     assert.deepEqual(
       humanizeProviderError({ message: "Unauthorized", provider }),
       {
-        en: modelAuthText("custom", "en", { answers: true }),
-        ru: modelAuthText("custom", "ru", { answers: true }),
+        en: modelAuthText("custom", "en"),
+        ru: modelAuthText("custom", "ru"),
       },
     );
   }
@@ -586,8 +586,59 @@ test("REPAIR1: the reply keeps strong auth evidence ahead of incidental status a
       provider: "claude",
     }),
     {
-      en: modelAuthText("claude", "en", { answers: true }),
-      ru: modelAuthText("claude", "ru", { answers: true }),
+      en: modelAuthText("claude", "en"),
+      ru: modelAuthText("claude", "ru"),
     },
   );
+});
+
+// ADR-0040: по лимиту провайдера агента будят после сброса, иначе пробуждение сгорит на
+// том же лимите. Срок берётся из «Resets in …», без срока — 15 минут, не лимит — null.
+test("modelLimitWaitMs waits for the provider reset plus a minute, capped at a day", () => {
+  const minute = 60_000;
+  assert.equal(
+    modelLimitWaitMs({ message: REAL_LIMIT_ERROR }),
+    (3 * 60 + 59 + 1) * minute,
+  );
+  assert.equal(
+    modelLimitWaitMs({
+      message: "Request rejected",
+      details: {
+        statusCode: 429,
+        upstreamMessage: "Weekly usage limit reached. Resets in 2d 4h.",
+      },
+    }),
+    24 * 60 * minute,
+  );
+  assert.equal(
+    modelLimitWaitMs({
+      message: "Request rejected",
+      details: JSON.stringify({ statusCode: 429 }),
+    }),
+    15 * minute,
+  );
+  assert.equal(
+    modelLimitWaitMs({ message: "rate limit exceeded, resets in 30s" }),
+    30_000 + minute,
+  );
+  assert.equal(modelLimitWaitMs({ message: "Upstream request failed" }), null);
+  assert.equal(
+    modelLimitWaitMs({ message: "terminated", details: null }),
+    null,
+  );
+});
+
+test("failureEvidence joins the message with what the provider said, one line", () => {
+  assert.equal(
+    failureEvidence({
+      message: "Request rejected",
+      details: {
+        errorId: "err-1",
+        statusCode: 429,
+        upstreamMessage: "5-hour usage limit reached.",
+      },
+    }),
+    "Request rejected; status 429; 5-hour usage limit reached.",
+  );
+  assert.equal(failureEvidence({ message: "" }), "");
 });

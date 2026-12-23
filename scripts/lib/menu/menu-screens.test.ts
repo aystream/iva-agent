@@ -360,7 +360,7 @@ test("rich: тумблер виджетов пишет TELEGRAM_WIDGETS и от�
   assert.ok(!(await labelOf("iva_menu:rich:set:never"))?.includes("✓"));
 });
 
-test("rich: кривое значение .env названо на экране и ничем не помечено", async () => {
+test("rich: при кривом значении экран просит выбрать вариант, без имени переменной и значения", async () => {
   const dir = tempDir("iva-env-rich-bad-");
   const envPath = join(dir, ".env");
   writeFileSync(envPath, "TELEGRAM_RICH_REPLIES=maybe\n");
@@ -373,8 +373,11 @@ test("rich: кривое значение .env названо на экране 
   h.st = st;
 
   const view = await richScreen.render(st, h.ctx);
-  assert.match(view.text, /TELEGRAM_RICH_REPLIES=maybe/);
-  assert.match(view.text, /не стартует/);
+  assert.match(view.text, /Выбери один из двух вариантов ниже/);
+  assert.doesNotMatch(
+    view.text,
+    /TELEGRAM_RICH_REPLIES|maybe|\.env|не стартует/,
+  );
   const richLabels = buttonsOf(view.text)
     .filter(([, callback]) => callback.startsWith("iva_menu:rich:set:"))
     .map(([label]) => label);
@@ -459,7 +462,7 @@ test("voice: в группе ключ не принимается, а мусор
   assert.ok(priv.awaitText);
   await voiceScreen.texts?.deepgramkey("это не ключ", null, priv, h.ctx);
   assert.equal(priv.awaitText, null);
-  assert.match(priv._last?.text ?? "", /не приму/);
+  assert.match(priv._last?.text ?? "", /Пришли ключ ровно так/);
   assert.equal(readFileSync(envPath, "utf8"), "");
 
   // Смена языка уводит с приглашения вводить ключ: ожидание снимается, и следующий
@@ -682,17 +685,18 @@ test("gws.gwsjson: bad JSON и неверная форма отвергаютс�
   // Невалидный JSON → повтор-приглашение, awaitText не снят, файла нет.
   await gws.texts?.gwsjson("не json {", fakeMsg(1), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после битого JSON");
-  assert.match(st._last?.text ?? "", /JSON/i);
+  assert.match(st._last?.text ?? "", /файла клиента Google/u);
+  assert.doesNotMatch(st._last?.text ?? "", /client_secret|\.json/u);
 
   // JSON-примитив синтаксически валиден, но не проходит отдельную проверку формы.
   await gws.texts?.gwsjson("null", fakeMsg(2), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после JSON-примитива");
-  assert.match(st._last?.text ?? "", /client_secret/);
+  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
 
   // Валидный JSON, но не client_secret (нет installed/web с client_id).
   await gws.texts?.gwsjson(JSON.stringify({ foo: 1 }), fakeMsg(3), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после неверной формы");
-  assert.match(st._last?.text ?? "", /client_secret/);
+  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
 
   // Корректный client_secret.json (Desktop app: installed + client_id).
   const secret = JSON.stringify({
@@ -759,7 +763,7 @@ test("repair 17: search selection, key fallback, restart outcomes and deferred a
   assert.match(st._last!.text, /Перезапускаю агента/);
   success = false;
   await searchScreen.on("rs", ["now"], st, h.ctx);
-  assert.match(st._last!.text, /Не удалось перезапустить/);
+  assert.match(st._last!.text, /Перезапуск доведу сама — отвечу в чате/);
   assert.deepEqual(calls, ["restart iva.service", "restart iva.service"]);
   await searchScreen.on("rs", ["later"], st, h.ctx);
   assert.match(st._last!.text, /Сохранил/);

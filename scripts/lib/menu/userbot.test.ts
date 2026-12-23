@@ -136,14 +136,14 @@ test("userbot menu surfaces setup exit 1 and keeps the userbot heading", async (
   await userbot.on("do", ["setup"], state, ctx);
   for (
     let i = 0;
-    i < 20 && !rendered.some((view) => /Setup failed/.test(view.text));
+    i < 20 && !rendered.some((view) => /I'm on it/.test(view.text));
     i += 1
   ) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 
   assert.match(state._last?.text ?? "", /Telegram userbot/);
-  assert.match(state._last?.text ?? "", /Setup failed/);
+  assert.match(state._last?.text ?? "", /I'm on it — I'll answer in the chat/);
   assert.doesNotMatch(state._last?.text ?? "", /must stay redacted/);
 });
 
@@ -185,8 +185,14 @@ test("userbot menu tells the owner what to do on every login phase", async () =>
       /two-step verification password.*sent again/u,
       /пароль двухфакторной защиты.*ещё раз/u,
     ],
-    expired: [/QR expired.*get a new one/u, /QR истёк.*получить новый/u],
-    error: [/login failed.*start again/u, /Вход не удался.*начать заново/u],
+    expired: [
+      /QR is no longer valid.*get a new one/u,
+      /QR больше не действует.*получить новый/u,
+    ],
+    error: [
+      /login is not finished.*start again/u,
+      /Вход не завершён.*начать заново/u,
+    ],
     interrupted: [
       /restarted in the middle of the login.*start again/u,
       /перезапустился посреди входа.*начать заново/u,
@@ -202,4 +208,49 @@ test("userbot menu tells the owner what to do on every login phase", async () =>
     assert.match(await screen(login, true), ru);
   }
   assert.match(await screen(undefined, false), /not connected.*scan a QR/u);
+});
+
+test("a userbot that does not answer its health check wakes the agent with the cause; the owner sees no command or failure text", async () => {
+  const { listAgentWakes } = await import("#lib/agent-wake-store.ts");
+  const dir = tempDir("iva-userbot-unreachable-");
+  const before = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = join(dir, "data");
+  try {
+    const envPath = join(dir, ".env");
+    await writeFile(
+      envPath,
+      "TELEGRAM_API_ID=12345\nTELEGRAM_API_HASH=abcdef123456\n",
+    );
+    const ctx = {
+      deps: {
+        root: dir,
+        envPath,
+        probeUserbotHealth: async () => ({
+          state: "unreachable" as const,
+          reason: "probe_timeout",
+        }),
+      },
+      tr: (_en: string, ru: string) => ru,
+      flows: { get: () => null, screen: async () => {} },
+      show: async () => {},
+    };
+    const view = await userbot.render(
+      { chatId: 1, userId: "2", screen: "ub", data: {} },
+      ctx,
+    );
+    assert.match(view.text, /Статус: не на связи/u);
+    assert.match(view.text, /Занялась этим — отвечу в чате\./u);
+    assert.doesNotMatch(
+      view.text,
+      /iva userbot|diagnose|health endpoint|не ответил|недоступен/u,
+    );
+    const rows = listAgentWakes(join(dir, "data"));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.key, "screen:menu: Telegram userbot health");
+    assert.match(rows[0]?.reason ?? "", /probe_timeout/u);
+    assert.match(rows[0]?.reason ?? "", /iva userbot diagnose --json/u);
+  } finally {
+    if (before === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = before;
+  }
 });

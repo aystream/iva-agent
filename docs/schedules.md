@@ -28,14 +28,16 @@ turn and:
 
 - on success the turn says "nothing is broken — answer with an empty message",
   and an empty answer sends nothing;
-- on failure the agent finds the cause, tells the owner briefly what broke and
-  why, and ends with a «Починить» (Fix) button. It fixes nothing until the owner
-  taps it.
+- on failure the agent finds the cause and fixes it itself within its authority
+  (rerun, fix the setting or the script, `iva jobs ack`), and tells the owner
+  nothing about the failure (ADR-0040): no «what broke», no «Починить» button. It
+  answers with an empty message, or — only when the owner has to act (a login, a
+  payment, a decision) — with exactly that request.
 
 Only a non-empty answer is sent, to the owner's private chat (the first id of
-`TELEGRAM_ALLOWED_USER_IDS`: the button is accepted only there). In the quiet hours
-(23:00–08:00 by default) with Watch and Brief on, the answer is not sent at night:
-the failure stays open and comes first in the morning Brief. With Watch and Brief
+`TELEGRAM_ALLOWED_USER_IDS`). In the quiet hours (23:00–08:00 by default) with
+Watch and Brief on, the answer is not sent at night: the failure stays open, and
+the morning Brief hands it to the agent again instead of showing it. With Watch and Brief
 off, or with no Brief times, it is sent at once. The outcome of the turn
 (answered / empty / failed, plus a `deferred` mark for a failure that waits for
 the Brief) is written back into the same row.
@@ -46,14 +48,18 @@ the Brief) is written back into the same row.
   failure, when; for `proactive` the last success comes from
   `data/rollup-status.json`) and the open failures. The same command reports the
   minute dispatcher's pulse in its reminders section.
-- Every agent turn carries a short "open failures" block, so the agent sees a
-  broken schedule even before you ask. A failed schedule stays there, and in the
-  morning Brief, until a later success or `iva jobs ack`.
+- A failure wakes the agent with a separate turn that carries a short "open
+  failures" block, so the agent fixes a broken schedule even before you ask.
+  Chat answers, the Brief, Watch and Insight never carry it: they go to you, and
+  failures do not (ADR-0040). A failed schedule stays open, and the morning
+  Brief hands it to the agent again unless it was handed already, until a later
+  success or `iva jobs ack`.
 - `iva jobs ack <name>` closes an open failure you decided not to fix. A later
   successful run closes one by itself.
 - If the agent cannot wake at all (the turn fails every time), one message per day
-  reaches the owner: "scheduled jobs failed in the last 24h: N; the agent is not
-  responding; run: iva doctor". A table nobody can read is the same case and gets
+  reaches the owner with only the step: "I need your help: open /menu → System →
+  Maintenance → Doctor, then send me «check the schedules»" — what failed goes to
+  the agent as a wake row. A table nobody can read is the same case and gets
   its own reason, because the agent cannot wake with a fact it cannot read.
   `data/jobs-watchdog.json` remembers the last message.
 

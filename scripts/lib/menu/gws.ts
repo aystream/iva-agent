@@ -13,6 +13,11 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import {
+  handScreenFailure,
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   startAuth,
   stopAuth,
   GWS_DIR,
@@ -71,10 +76,6 @@ const connectLine = (ctx: MenuContext) =>
 const checkLine = (ctx: MenuContext) =>
   button(ctx.tr("Check again", "Проверить"), `iva_menu:${SID}:do:check`);
 
-function errorMessage(error: unknown): string {
-  return (error as { readonly message: string }).message;
-}
-
 // Проба авторизации. Возвращает "missing" (нет бинаря gws), "unauth" (код 2) или "ok".
 // Неавторизованный gws выходит с кодом 2 сразу (без сети); авторизованный `+triage` может
 // не уложиться в 1.5с — таймаут трактуем как «похоже, подключено» (код != 2).
@@ -117,13 +118,12 @@ async function resetClient(
     else await rm(SECRET_PATH, { force: true });
     return true;
   } catch (error) {
-    const message = errorMessage(error);
+    wakeOnScreenFailure("menu: Google Workspace", error, {
+      step: "removing the gws tokens or writing client_secret.json",
+    });
     await ctx.flows.screen(
       st,
-      `${ctx.tr(
-        `Couldn't update the Google connection: ${message}`,
-        `Не удалось изменить подключение Google: ${message}`,
-      )}\n\n${cancelLine(ctx)}`,
+      `${screenHandedText(ctx.tr)}\n\n${cancelLine(ctx)}`,
     );
     return false;
   }
@@ -173,17 +173,21 @@ export default {
 
     const lines = [head];
     if (status === "missing") {
+      // Нет программы gws на сервере — это дело Ивы, не владельца: причина — агенту (W1897),
+      // экран без текста сбоя; повторные открытия держит дроссель экрана.
       lines.push(
-        T(
-          "The gws CLI isn't available on the server.",
-          "CLI `gws` не найден на сервере.",
+        handScreenFailure(
+          "menu: Google Workspace",
+          `the gws CLI is not on this server (looked for ${gwsBin()})`,
+          T,
+          { step: "probing gws for the Google screen" },
         ),
       );
     } else if (status === "unauth") {
       lines.push(
         T(
-          "Client secret is in place, but gws isn't authorized yet.",
-          "client_secret.json на месте, но gws ещё не авторизован.",
+          "The Google client file is in place. One step left: tap «Connect» and sign in.",
+          "Файл клиента Google на месте. Остался один шаг: нажми «Подключить» и войди.",
         ),
         connectLine(ctx),
       );
@@ -262,8 +266,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${ctx.tr(
-            "The client secret is sensitive — open a private chat and send it there.",
-            "client_secret — секрет. Открой личный чат и пришли его там.",
+            "The Google client file is a secret — open a private chat and send it there.",
+            "Файл клиента Google — секрет. Открой личный чат и пришли его там.",
           )}\n\n${menuBackLine(ctx, PARENT)}`,
         );
       }
@@ -278,8 +282,8 @@ export default {
         [
           `# ${ctx.tr("🔑 Google client secret", "🔑 Google client secret")}`,
           ctx.tr(
-            "Send client_secret.json — either paste its contents as text, or attach the .json file. I'll delete the message right away and store it securely.",
-            "Пришли client_secret.json — вставь содержимое текстом ИЛИ прикрепи сам .json-файл. Сообщение сразу удалю, файл сохраню безопасно.",
+            "Send the Google client file you downloaded in Google Cloud — either paste its contents as text, or attach the file itself. I'll delete the message right away and store it securely.",
+            "Пришли файл клиента Google, который скачал в Google Cloud: вставь его содержимое текстом ИЛИ прикрепи сам файл. Сообщение сразу удалю, файл сохраню безопасно.",
           ),
           cancelLine(ctx),
         ].join("\n\n"),
@@ -291,15 +295,17 @@ export default {
       const challenge = await startAuth();
       if (!challenge) {
         st.awaitText = null;
+        // Вход gws не запустился — причина на сервере, её разбирает агент (W1897/W1900).
         return ctx.flows.screen(
           st,
           [
             `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`,
-            T(
-              "Couldn't start gws auth — is the client secret valid? Try again.",
-              "Не удалось запустить gws-авторизацию — проверь client_secret и попробуй снова.",
+            handScreenFailure(
+              "menu: Google Workspace sign-in",
+              `gws auth login did not start (${gwsBin()})`,
+              T,
+              { step: "starting the gws sign-in for «Connect»" },
             ),
-            connectLine(ctx),
             menuBackLine(ctx, PARENT),
           ].join("\n\n"),
         );
@@ -351,8 +357,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${ctx.tr(
-            "Couldn't parse that as JSON. Send the file contents again or cancel.",
-            "Не удалось разобрать JSON. Пришли содержимое файла ещё раз или отмени.",
+            "Send the whole contents of the Google client file as text, or cancel.",
+            "Пришли всё содержимое файла клиента Google текстом или отмени.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }
@@ -363,8 +369,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${ctx.tr(
-            "That doesn't look like a client_secret.json (need an installed/web section with client_id). Send it again or cancel.",
-            "Это не похоже на client_secret.json (нужен раздел installed/web с client_id). Пришли ещё раз или отмени.",
+            "That is not a Google client file: I need the OAuth client of type Desktop app from Google Cloud. Send it again or cancel.",
+            "Это не файл клиента Google: нужен OAuth-клиент типа Desktop app из Google Cloud. Пришли его ещё раз или отмени.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }
@@ -416,8 +422,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${T(
-            "Couldn't find an authorization code. Paste the whole redirect URL from the address bar, or cancel.",
-            "Не нашёл код авторизации. Пришли ВЕСЬ redirect-URL из адресной строки или отмени.",
+            "Paste the whole redirect URL from the address bar, or cancel.",
+            "Пришли ВЕСЬ redirect-URL из адресной строки или отмени.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }
@@ -434,8 +440,8 @@ export default {
           st,
           [
             T(
-              "Couldn't hand the code to gws (the login window likely timed out). Tap «Connect» to try again.",
-              "Не удалось передать код gws (окно входа, вероятно, истекло по таймауту). Нажми «Подключить» и попробуй снова.",
+              "The login window has closed. Tap «Connect» and sign in again.",
+              "Окно входа закрылось. Нажми «Подключить» и войди ещё раз.",
             ),
             connectLine(ctx),
             menuBackLine(ctx, PARENT),
@@ -459,8 +465,8 @@ export default {
         st,
         [
           T(
-            "⚠️ Couldn't confirm the connection. Tap «Connect» to try again.",
-            "⚠️ Не удалось подтвердить подключение. Нажми «Подключить» и попробуй снова.",
+            "The Google account is not connected yet. Tap «Connect» and sign in again.",
+            "Google-аккаунт пока не подключён. Нажми «Подключить» и войди ещё раз.",
           ),
           connectLine(ctx),
           menuBackLine(ctx, PARENT),
