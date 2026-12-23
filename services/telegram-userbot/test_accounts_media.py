@@ -396,6 +396,46 @@ class AccountsMediaTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Album sent", await media.send_album(1, [str(self.vault / "lecture.ogg"), str(link)], ctx=context))
             self.assertIn("File sent", await media.send_file(1, str(self.downloads / "lecture.ogg"), ctx=context))
 
+    async def test_client_without_roots_capability_skips_list_roots_rpc(self):
+        runtime, clients = self.discover()
+        import telegram_mcp.tools.media as media
+
+        original_check = runtime._path_is_within_root
+        original_roots = runtime.SERVER_ALLOWED_ROOTS[:]
+        original_get_roots = runtime._get_effective_allowed_roots_with_status
+        self.addCleanup(setattr, runtime, "_path_is_within_root", original_check)
+        self.addCleanup(lambda: runtime.SERVER_ALLOWED_ROOTS.__setitem__(slice(None), original_roots))
+        self.addCleanup(setattr, runtime, "_get_effective_allowed_roots_with_status", original_get_roots)
+        serve._configure_media_roots(runtime)
+        downloads = self.data / "userbot-files"
+
+        async def never_call_list_roots():
+            raise AssertionError("list_roots must not be called when client lacks roots capability")
+
+        context = SimpleNamespace(
+            session=SimpleNamespace(
+                check_client_capability=lambda _cap: False,
+                list_roots=never_call_list_roots,
+            )
+        )
+        client = clients["default"]
+        message = SimpleNamespace(media=True, file=SimpleNamespace(size=43943))
+
+        async def download(_message, file):
+            target = Path(file + ".oga")
+            target.write_bytes(b"voice bytes")
+            return str(target)
+
+        with patch.object(runtime, "clients", clients), \
+             patch.object(media, "resolve_entity", AsyncMock(return_value="chat")), \
+             patch.object(client, "get_messages", AsyncMock(return_value=message)), \
+             patch.object(client, "download_media", AsyncMock(side_effect=download)):
+            result = await media.download_media(1, 790955, None, context)
+            self.assertIn("Media downloaded to", result)
+            path = Path(result.removeprefix("Media downloaded to ").removesuffix("."))
+            self.assertTrue(path.is_relative_to(downloads))
+            self.assertEqual(path.read_bytes(), b"voice bytes")
+
 
 if __name__ == "__main__":
     unittest.main()

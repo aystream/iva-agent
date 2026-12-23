@@ -136,6 +136,31 @@ def _seed_session_env() -> Path:
     return path
 
 
+def _client_supports_roots(ctx) -> bool:
+    """Return False when a real MCP session initialized without the roots capability.
+
+    Streamable HTTP clients like iva-core send `capabilities: {}` and await the POST
+    response body without answering server-initiated `roots/list` requests; calling
+    `ctx.session.list_roots()` on such a session deadlocks until tool timeout.
+    """
+    session = getattr(ctx, "session", None)
+    check_cap = getattr(session, "check_client_capability", None)
+    if not callable(check_cap):
+        return True
+    try:
+        from mcp import types as mcp_types
+
+        return bool(
+            check_cap(mcp_types.ClientCapabilities(roots=mcp_types.RootsCapability()))
+        )
+    except Exception:  # noqa: BLE001
+        params = getattr(session, "client_params", None) or getattr(
+            session, "_client_params", None
+        )
+        caps = getattr(params, "capabilities", None)
+        return getattr(caps, "roots", None) is not None
+
+
 def _configure_media_roots(runtime) -> None:
     """Confine file tools to an owned private directory, including client Roots."""
     directory = _data_dir() / "userbot-files"
@@ -160,6 +185,15 @@ def _configure_media_roots(runtime) -> None:
         return within(candidate, root) and any(within(candidate, item) for item in roots)
 
     runtime._path_is_within_root = allowed
+    get_roots = getattr(runtime, "_get_effective_allowed_roots_with_status", None)
+    if callable(get_roots) and not getattr(get_roots, "_iva_roots_guard", False):
+        async def guarded_roots(ctx):
+            if ctx is not None and not _client_supports_roots(ctx):
+                return await get_roots(None)
+            return await get_roots(ctx)
+
+        guarded_roots._iva_roots_guard = True
+        runtime._get_effective_allowed_roots_with_status = guarded_roots
     if roots:
         for client in runtime.clients.values():
             async def download(message, file, _download=client.download_media):

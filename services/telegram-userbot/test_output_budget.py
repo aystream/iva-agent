@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from serve import CORE_EXPOSED_TOOLS, _prune_to_core_tools
+from serve import CORE_EXPOSED_TOOLS, _client_supports_roots, _prune_to_core_tools
 from tool_contracts import (
     DEFAULT_MAX_OUTPUT_CHARS,
     DEFAULT_TOOL_TIMEOUT_SECONDS,
@@ -374,6 +374,26 @@ class OutputBudgetTest(unittest.IsolatedAsyncioTestCase):
                 forced = await mcp.call("get_history", chat_id=123, limit=100)
                 self.assertLessEqual(len(forced), 600)
                 self.assertIn("TRUNCATED by telegram-userbot:", forced)
+
+    def test_client_supports_roots_guard(self):
+        # Legacy test stubs without check_client_capability keep default True.
+        self.assertTrue(_client_supports_roots(SimpleNamespace(session=SimpleNamespace())))
+        # Sessions initialized without roots capability return False to avoid deadlock.
+        no_roots = SimpleNamespace(
+            session=SimpleNamespace(
+                check_client_capability=lambda _cap: False,
+                _client_params=SimpleNamespace(capabilities=SimpleNamespace(roots=None)),
+            )
+        )
+        self.assertFalse(_client_supports_roots(no_roots))
+        # Sessions advertising roots capability return True.
+        with_roots = SimpleNamespace(
+            session=SimpleNamespace(
+                check_client_capability=lambda _cap: True,
+                _client_params=SimpleNamespace(capabilities=SimpleNamespace(roots=object())),
+            )
+        )
+        self.assertTrue(_client_supports_roots(with_roots))
 
 
 if __name__ == "__main__":
