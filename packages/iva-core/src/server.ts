@@ -1411,6 +1411,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         turnId,
         messages: record.messages,
         systemPrompt,
+        reasoning: app.agentConfig.reasoning,
         ...(ephemeralContext.length > 0 ? { ephemeralContext } : {}),
         broker,
         grant,

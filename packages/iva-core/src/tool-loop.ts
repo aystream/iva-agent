@@ -150,6 +150,8 @@ export interface RunToolLoopInput {
   readonly turnId: string;
   readonly messages: ModelMessage[];
   readonly systemPrompt: string;
+  /** Provider-agnostic reasoning effort from AgentConfig.reasoning. */
+  readonly reasoning?: string | boolean;
   /** Turn-scoped context injected into the active user message without persisting to history. */
   readonly ephemeralContext?: readonly string[];
   readonly broker: ToolBroker;
@@ -586,6 +588,35 @@ export function formatTurnMeter(input: {
   return `[iva-meter: step ${input.stepNumber}/${input.hardSteps} · ctx ${fmtK(input.contextTokens)}/${fmtK(input.contextWindowTokens)} · cache ${cachePct}% · ${elapsedSec}s]`;
 }
 
+type SdkReasoningEffort =
+  | "provider-default"
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh";
+
+const SDK_REASONING_EFFORTS = new Set<SdkReasoningEffort>([
+  "provider-default",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
+function normalizeAgentReasoning(
+  value: string | boolean | undefined,
+): SdkReasoningEffort | undefined {
+  if (value === undefined) return undefined;
+  if (value === false) return "none";
+  if (value === true) return "provider-default";
+  const normalized = value.trim().toLowerCase() as SdkReasoningEffort;
+  return SDK_REASONING_EFFORTS.has(normalized) ? normalized : undefined;
+}
+
 export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopResult> {
   const {
     sessionId,
@@ -600,6 +631,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     isSessionActive,
     onProgress,
   } = input;
+  const normalizedReasoning = normalizeAgentReasoning(input.reasoning);
   const fallbackPolicy =
     input.maxSteps !== undefined ? legacyTurnStepPolicy(input.maxSteps) : defaultTurnStepPolicy("chat");
   const stepPolicy = sanitizeTurnStepPolicy(input.stepPolicy, fallbackPolicy);
@@ -903,6 +935,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               messages: callMessages,
               tools: aiTools,
               toolChoice: protectionStep && keepSchemas ? "none" : "auto",
+              ...(normalizedReasoning !== undefined ? { reasoning: normalizedReasoning } : {}),
               maxRetries: 0,
               abortSignal: grant.abortController.signal,
               onToolExecutionStart: () => {
@@ -1282,6 +1315,7 @@ export function createToolLoopHarness(config: {
     session: {
       readonly agent: {
         readonly system?: string;
+        readonly reasoning?: string | boolean;
         readonly tools?: readonly unknown[];
         readonly modelReference?: unknown;
       };
@@ -1332,6 +1366,7 @@ export function createToolLoopHarness(config: {
         turnId: "turn_0",
         messages,
         systemPrompt: session.agent.system ?? "",
+        reasoning: session.agent.reasoning,
         ...(input.ephemeralContext?.length
           ? { ephemeralContext: input.ephemeralContext }
           : {}),
