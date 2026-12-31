@@ -12,6 +12,12 @@ record (`ChatRecord`), the status message of a long turn (`ProgressMessage`), th
 private chat (`ResetEpoch`), the run of a schedule (`JobRun`), the law that no error reaches the user (`NoErrorToUser`), and Antigravity ACP lifecycle,
 auto-compaction and durable rotation across restarts (`AcpSessionLifecycle`, `AcpCompactionRotation`). Run them from a temporary directory because TLC writes state files beside the model. Every `*-check.sh` takes `tlc` from `PATH`, and `~/.local/bin/tlc` otherwise; `TLC=` names another path, `TLC_TIMEOUT` and `JAVA_TOOL_OPTIONS` set the time and the heap.
 
+## OutboundText
+
+`OutboundText.tla` checks that the trusted transform (or its rollback to the original) runs before the outbound Gate. It models one piece of a Telegram reply: rich → HTML → plain can progress only on a confirmed refusal. A lost receipt stops the send because Telegram may have created a copy. A refusal at plain exhausts the fallback for that piece. `NoDuplicate` bounds actual copies; `NoSilentLoss` requires an Agent wake on termination with either an unknown outcome or a final refusal; `PendingWakeLogged` requires a pending wake to reach that record under fairness of the wake step. The wake is a handoff to the agent, not a retry. The model does not count pieces across a reply: the channel wakes the agent once after Outbox reports failure, even if other pieces were confirmed.
+
+Run `specs/outbound-text-check.sh` for the model and all mutants. Blind retry violates `NoDuplicate`; silent unknown and silent refusal each violate `NoSilentLoss`. The plugin mutants exercise `GateAfterPlugin` and `FailureRollback`. `agent/lib/outbox.test.ts` exercises the transport through loopback fetch; `scripts/telegram-rich-replies.test.ts` checks the wake through `message.completed`, including partial delivery.
+
 ## FileLock
 
 `FileLock.tla` models the directory lock, owner token, heartbeat, stale takeover, crashes and bounded event-loop delay. The configurations vary process count, stale interval, deadline and synchronous holders:

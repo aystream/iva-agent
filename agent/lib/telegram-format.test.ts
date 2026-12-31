@@ -19,6 +19,73 @@ await test("escaping and plain fallback preserve the existing entity order", () 
   );
 });
 
+const emojiTag = '<tg-emoji emoji-id="1234567890">';
+const boundaryPrefix = "x".repeat(50);
+for (const [name, input, expected] of [
+  ["closed", `before ${emojiTag}💡</tg-emoji> after`, "before 💡 after"],
+  ["unclosed", `before ${emojiTag}💡 after`, "before 💡 after"],
+  ["truncated opening", 'before <tg-emoji emoji-id="123 after', "before ✨ after"],
+  ["cut at <tg-e", "a <tg-e", "a ✨"],
+  ["cut at <tg-", "a <tg-", "a ✨"],
+  ["cut at </tg-", "a 💡</tg-", "a 💡"],
+  ["across source chunks", `${boundaryPrefix}${emojiTag}💡</tg-emoji>Z`, `${boundaryPrefix}💡Z`],
+]) {
+  await test(`tg-emoji ${name}: HTML shows an ordinary emoji`, () => {
+    assert.equal(toTelegramHtmlChunks(input, 64).join(""), expected);
+  });
+  await test(`tg-emoji ${name}: plain shows an ordinary emoji`, () => {
+    assert.equal(toTelegramHtmlChunks(input, 64).map(htmlToPlain).join(""), expected);
+  });
+}
+
+for (const lang of ["c++", "c#", "objective-c", "shell-session"]) {
+  const literal = `${emojiTag}💡</tg-emoji>`;
+  const input = `\`\`\`${lang}\n${literal}\n\`\`\`\nпосле ${literal} конец`;
+  await test(`tg-emoji after ${lang} fence: HTML keeps only the code literal`, () => {
+    assert.deepEqual(toTelegramHtmlChunks(input), [
+      `<pre><code class="language-${lang}">${escHtml(literal)}</code></pre>\nпосле 💡 конец`,
+    ]);
+  });
+  await test(`tg-emoji after ${lang} fence: plain keeps only the code literal`, () => {
+    assert.deepEqual(toTelegramHtmlChunks(input).map(htmlToPlain), [
+      `${literal}\nпосле 💡 конец`,
+    ]);
+  });
+}
+
+await test("tg-emoji short prefixes only match at the end of the reply", () => {
+  const input = "a < b, x <t, <tg-e text, <tg-\nnext";
+  const chunks = toTelegramHtmlChunks(input);
+  assert.deepEqual(chunks, [escHtml(input)]);
+  assert.deepEqual(chunks.map(htmlToPlain), [input]);
+});
+
+await test("tg-emoji damage does not consume adjacent prose or comparisons", () => {
+  assert.equal(mdToTelegramHtml('x <tg-emoji emoji-id="123 after 2 > 1'), "x ✨ after 2 &gt; 1");
+  assert.equal(mdToTelegramHtml("x <tg-em"), "x ✨");
+  assert.equal(mdToTelegramHtml("x <tg-emoji emoji-id> y"), "x ✨ y");
+  assert.equal(mdToTelegramHtml("x &lt;tg-emoji emoji-id=&quot;123&quot;&gt;💡&lt;/tg-emoji&gt; y"), "x 💡 y");
+});
+
+await test("tg-emoji fallback remains whole at an expanded HTML chunk boundary", () => {
+  const prefix = "<".repeat(11) + "xyz";
+  const suffix = "Z".repeat(22);
+  const chunks = toTelegramHtmlChunks(`${prefix}${emojiTag}💡</tg-emoji>${suffix}`, 64);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((chunk) => chunk.length <= 64 && chunk.isWellFormed()));
+  assert.equal(chunks.map(htmlToPlain).join(""), `${prefix}💡${suffix}`);
+});
+
+await test("tg-emoji is literal only inside code spans and fences", () => {
+  const literal = `${emojiTag}💡</tg-emoji>`;
+  const input = `\`${literal}\`\n\n\`\`\`xml\n${literal}\n\`\`\`\n\n${literal}`;
+  const escaped = escHtml(literal);
+  const html = `<code>${escaped}</code>\n\n<pre><code class="language-xml">${escaped}</code></pre>\n\n💡`;
+  assert.equal(mdToTelegramHtml(input), html);
+  assert.deepEqual(toTelegramHtmlChunks(input), [html]);
+  assert.equal(htmlToPlain(html), `${literal}\n\n${literal}\n\n💡`);
+});
+
 await test("sanitizer repairs crossings and neutralizes unsupported markup", () => {
   assert.equal(
     sanitizeTelegramHtml("<b><i>x</b>y</i><script>x</script>&"),
